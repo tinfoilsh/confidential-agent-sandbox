@@ -166,17 +166,19 @@ def title(model):
     return model.get("name") or model["id"]
 
 
-def write_system(models, root):
+def write_system(models, served, root):
     """Root-owned provider lists, and the opt-in launch settings that name one model."""
     default = models[0]
 
     def opencode(data):
         data["model"] = "tinfoil/" + default["id"]
-        data["provider"]["tinfoil"]["whitelist"] = [m["id"] for m in models]
-        data["provider"]["tinfoil"]["models"] = {
+        listed = {
             m["id"]: {"name": title(m), "limit": {"context": m["context_window"], "output": OUTPUT_TOKENS}}
             for m in models
         }
+        # OpenCode also lists its built-in Tinfoil catalog, so hide what agents cannot use.
+        data["providers"]["tinfoil"]["models"] = listed | {
+            m["id"]: {"disabled": True} for m in served if m["id"] not in listed}
 
     def crush(data):
         data["providers"]["tinfoil"]["models"] = [
@@ -268,7 +270,7 @@ def refresh(directory, payload, root=Path("/")):
     if not models:
         print("seed-agent-config: Tinfoil serves no tool-calling chat models", file=sys.stderr)
         return
-    write_system(models, root)
+    write_system(models, payload["data"], root)
     write_home(directory, models)
 
 
