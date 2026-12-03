@@ -1,7 +1,7 @@
 # An Ubuntu workspace with measured CVM-wide administrator access. Connect with
 # native SSH through Perimeter after attested disk unlock.
 # Requires a CVM release with 10.254.0.0/24 alias support and host capability 5.
-cvm-version: 0.15.3-rc.1@sha256:ddd2e76a629df1bd4ec507441a387ac5db010ebc1bda3e372756e095df8692eb
+cvm-version: 0.15.5-rc.3@sha256:2aec25a363b4eedc87d0d813d4cdf63885d2efbe13cbef87499afe2ab4d09454
 # cpus: 32
 # memory: 524288
 # gpus: 8

@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -24,7 +25,7 @@ var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 
 // ownerServer serves sessions signed by the measured owner for this instance.
 type ownerServer struct {
-	key        ed25519.PublicKey
+	key        ssh.PublicKey
 	sessionKey noise.DHKey
 	instance   string
 	workspace  *workspace
@@ -117,12 +118,19 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 	return nil
 }
 
-// parseOwnerKey reads the measured owner key.
-func parseOwnerKey(value string) (ed25519.PublicKey, error) {
-	encoded, ok := strings.CutPrefix(value, "ed25519:")
-	key, err := base64.StdEncoding.DecodeString(encoded)
-	if !ok || err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be ed25519: followed by the base64 of an Ed25519 public key")
+// parseOwnerKey reads the measured owner key: one SSH public key in canonical
+// authorized_keys form, or the "ed25519:" spelling older launches measure.
+func parseOwnerKey(value string) (ssh.PublicKey, error) {
+	if encoded, legacy := strings.CutPrefix(value, "ed25519:"); legacy {
+		key, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(key) != ed25519.PublicKeySize {
+			return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be ed25519: followed by the base64 of an Ed25519 public key")
+		}
+		return ssh.NewPublicKey(ed25519.PublicKey(key))
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || authorizedKey(key) != value {
+		return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be one SSH public key without options or a comment")
 	}
 	return key, nil
 }
