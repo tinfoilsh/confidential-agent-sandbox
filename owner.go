@@ -114,6 +114,11 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 		if json.Unmarshal(call.Body, &in) == nil {
 			return func(ctx context.Context) (any, error) { return s.workspace.open(context.WithoutCancel(ctx), in) }
 		}
+	case "POST /members":
+		var in membersInput
+		if json.Unmarshal(call.Body, &in) == nil {
+			return func(ctx context.Context) (any, error) { return nil, s.workspace.setMembers(ctx, in.Keys) }
+		}
 	}
 	return nil
 }

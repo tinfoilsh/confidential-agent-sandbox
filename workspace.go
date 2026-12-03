@@ -32,6 +32,7 @@ const (
 var (
 	volumeStates        = []string{"unlocked", "locked"}
 	errIdentityConflict = ownerError{"identity_conflict", http.StatusConflict}
+	errWorkspaceLocked  = ownerError{"the workspace is locked; unlock it first", http.StatusConflict}
 )
 
 // workspace owns this boot's Perimeter credentials in /run/perimeter and its volume unlock.
@@ -40,6 +41,8 @@ type workspace struct {
 	perimeter string // directory of the Perimeter identity and Perimeter pin
 	uid, gid  int    // the sandbox user, who reads both
 	unlock    string // workspace-unlock
+	// memberKeys lists the SSH keys the owner lets log in besides itself, on the volume.
+	memberKeys string
 	// network restarts perimeter-network once systemd runs it.
 	network func(context.Context) error
 
@@ -57,6 +60,10 @@ type status struct {
 type unlockInput struct {
 	DiskKey         string `json:"disk_key"`
 	AllowInitialize bool   `json:"allow_initialize"`
+}
+
+type membersInput struct {
+	Keys []string `json:"keys"`
 }
 
 type enrollInput struct {
@@ -159,6 +166,31 @@ func (w *workspace) open(ctx context.Context, in unlockInput) (status, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.openLocked(ctx, disk, in.AllowInitialize)
+}
+
+// setMembers replaces the member keys. sshd reads them from the volume, so a locked bunker admits no members.
+func (w *workspace) setMembers(ctx context.Context, keys []string) error {
+	for _, value := range keys {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value)); err != nil || authorizedKey(key) != value {
+			return errors.New("a member must be one SSH public key without options or a comment")
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if volume, err := w.run(ctx, nil, "--status"); err != nil || strings.TrimSpace(volume) != "unlocked" {
+		return errWorkspaceLocked
+	}
+	file, err := os.CreateTemp(filepath.Dir(w.memberKeys), ".member_keys-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(strings.Join(keys, "\n") + "\n")
+	err = errors.Join(err, file.Chmod(0o644), file.Sync(), file.Close())
+	if err == nil {
+		err = os.Rename(file.Name(), w.memberKeys)
+	}
+	return err
 }
 
 // identity is the installed Perimeter identity, or nil.

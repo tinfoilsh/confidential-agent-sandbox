@@ -121,6 +121,7 @@ func ownerAPI() (*ownerServer, error) {
 	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
 	owner := &ownerServer{key: key, sessionKey: sessionKey, instance: instance,
 		workspace: &workspace{instance: instance, perimeter: "/run/perimeter", uid: uid, gid: gid, unlock: "/usr/local/bin/workspace-unlock",
+			memberKeys: "/mnt/disk/member_keys",
 			network: func(ctx context.Context) error {
 				if !systemd() {
 					return nil
@@ -131,7 +132,7 @@ func ownerAPI() (*ownerServer, error) {
 			command: func() *exec.Cmd { return exec.Command("/usr/sbin/runuser", "-l", sandboxUser) },
 			ready: func() error {
 				if !systemd() {
-					return ownerError{"the workspace is locked; unlock it first", http.StatusConflict}
+					return errWorkspaceLocked
 				}
 				return nil
 			}}}
