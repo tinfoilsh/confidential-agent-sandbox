@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/ecdh"
-	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -16,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
 	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -77,7 +77,7 @@ func LoadKey(path string) (noise.DHKey, error) {
 
 // Accept upgrades r and runs an NK handshake bound to prologue. The owner's first message
 // signs the handshake hash with its measured key and is decoded into hello.
-func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue string, owner ed25519.PublicKey, hello any) (*Channel, error) {
+func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue string, owner ssh.PublicKey, hello any) (*Channel, error) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue st
 	}
 	if err != nil || json.Unmarshal(message, &signed) != nil || json.Unmarshal(message, hello) != nil {
 		err = errMalformed
-	} else if !ed25519.Verify(owner, append([]byte(sessionContext), hs.ChannelBinding()...), signed.Signature) {
+	} else if owner.Verify(append([]byte(sessionContext), hs.ChannelBinding()...), &ssh.Signature{Format: owner.Type(), Blob: signed.Signature}) != nil {
 		err = errSignature
 	}
 	if err != nil {

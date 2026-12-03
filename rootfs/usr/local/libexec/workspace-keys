@@ -9,6 +9,18 @@ import uuid
 
 
 def owner_key(value):
+    if value.startswith("ed25519:"):
+        return legacy_owner_key(value)
+    kind, _, encoded = value.partition(" ")
+    raw = base64.b64decode(encoded, validate=True)
+    # The line is one key with no options, comment or second line; its type names the key it carries.
+    named = len(kind).to_bytes(4, "big") + kind.encode()
+    if value.split() != [kind, encoded] or not raw.startswith(named) or base64.b64encode(raw).decode() != encoded:
+        raise ValueError("SANDBOX_OWNER_PUBLIC_KEY must be one SSH public key without options or a comment")
+    return value + "\n"
+
+
+def legacy_owner_key(value):
     prefix, _, encoded = value.partition(":")
     raw = base64.b64decode(encoded, validate=True)
     if prefix != "ed25519" or len(raw) != 32 or base64.b64encode(raw).decode() != encoded:
