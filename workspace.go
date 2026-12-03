@@ -194,17 +194,7 @@ func (w *workspace) members(ctx context.Context, change, value string) ([]string
 	if change == "" {
 		return keys, nil
 	}
-	file, err := os.CreateTemp(filepath.Dir(w.memberKeys), ".member_keys-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.WriteString(strings.Join(keys, "\n") + "\n")
-	err = errors.Join(err, file.Chmod(0o644), file.Sync(), file.Close())
-	if err == nil {
-		err = os.Rename(file.Name(), w.memberKeys)
-	}
-	return keys, err
+	return keys, os.WriteFile(w.memberKeys, []byte(strings.Join(keys, "\n")+"\n"), 0o644)
 }
 
 // identity is the installed Perimeter identity, or nil.
