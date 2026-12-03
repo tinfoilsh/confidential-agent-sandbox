@@ -97,7 +97,7 @@ RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     # tinfoil-models.service fills these as sandbox, without sudo.
     && chown -R sandbox:sandbox /etc/opencode /etc/crush /etc/qwen-code /usr/local/share/tinfoil \
     && chmod 0755 /usr/local/libexec/workspace-keys /usr/local/bin/workspace-unlock /usr/local/bin/perimeter /usr/local/libexec/seed-agent-skills /usr/local/libexec/seed-agent-config \
-    && for script in /entrypoint /healthcheck.sh /usr/local/libexec/seed-agent-skills /etc/profile.d/zz-perimeter.sh; do \
+    && for script in /entrypoint /healthcheck.sh /usr/local/libexec/seed-agent-skills /etc/profile.d/zz-perimeter.sh /etc/profile.d/zz-nix-profile.sh; do \
          bash -n "$script" || exit 1; \
        done \
     && /usr/local/bin/perimeter run --help > /dev/null \

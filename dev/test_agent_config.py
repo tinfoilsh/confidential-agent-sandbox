@@ -98,8 +98,9 @@ class AgentConfigTest(unittest.TestCase):
         SEED["refresh"](self.home, payload, root)
 
         ids = [hostile, "fast", "preview"]
-        opencode = json.loads((root / "etc/opencode/opencode.json").read_text())
-        self.assertEqual(list(opencode["provider"]["tinfoil"]["models"]), ids)
+        opencode = json.loads((root / "etc/opencode/opencode.json").read_text())["providers"]["tinfoil"]["models"]
+        self.assertEqual([m for m in opencode if not opencode[m].get("disabled")], ids)
+        self.assertEqual([m for m in opencode if opencode[m].get("disabled")], ["old", "embed"])
         self.assertEqual(json.loads(claude.read_text())["env"]["ANTHROPIC_MODEL"], hostile)
         self.assertEqual(claude.stat().st_mode & 0o777, 0o644)
         tinfoil = root / "usr/local/share/tinfoil"
