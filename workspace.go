@@ -62,8 +62,8 @@ type unlockInput struct {
 	AllowInitialize bool   `json:"allow_initialize"`
 }
 
-type membersInput struct {
-	Keys []string `json:"keys"`
+type memberInput struct {
+	Key string `json:"key"`
 }
 
 type enrollInput struct {
@@ -168,21 +168,35 @@ func (w *workspace) open(ctx context.Context, in unlockInput) (status, error) {
 	return w.openLocked(ctx, disk, in.AllowInitialize)
 }
 
-// setMembers replaces the member keys. sshd reads them from the volume, so a locked bunker admits no members.
-func (w *workspace) setMembers(ctx context.Context, keys []string) error {
-	for _, value := range keys {
-		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value)); err != nil || authorizedKey(key) != value {
-			return errors.New("a member must be one SSH public key without options or a comment")
+// members adds or removes one key, unless change is empty, and lists the keys. sshd reads them from the volume, so a locked bunker admits no members.
+func (w *workspace) members(ctx context.Context, change, value string) ([]string, error) {
+	var key string
+	if change != "" {
+		parsed, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+		if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+			return nil, errors.New("a member must be one SSH public key without options")
 		}
+		key = authorizedKey(parsed)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if volume, err := w.run(ctx, nil, "--status"); err != nil || strings.TrimSpace(volume) != "unlocked" {
-		return errWorkspaceLocked
+		return nil, errWorkspaceLocked
+	}
+	data, err := os.ReadFile(w.memberKeys)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	keys := slices.DeleteFunc(strings.Split(string(data), "\n"), func(k string) bool { return k == "" || k == key })
+	if change == "add" {
+		keys = append(keys, key)
+	}
+	if change == "" {
+		return keys, nil
 	}
 	file, err := os.CreateTemp(filepath.Dir(w.memberKeys), ".member_keys-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(file.Name())
 	_, err = file.WriteString(strings.Join(keys, "\n") + "\n")
@@ -190,7 +204,7 @@ func (w *workspace) setMembers(ctx context.Context, keys []string) error {
 	if err == nil {
 		err = os.Rename(file.Name(), w.memberKeys)
 	}
-	return err
+	return keys, err
 }
 
 // identity is the installed Perimeter identity, or nil.
