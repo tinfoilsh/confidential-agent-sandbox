@@ -32,6 +32,7 @@ const (
 var (
 	volumeStates        = []string{"unlocked", "locked"}
 	errIdentityConflict = ownerError{"identity_conflict", http.StatusConflict}
+	errWorkspaceLocked  = ownerError{"the workspace is locked; unlock it first", http.StatusConflict}
 )
 
 // workspace owns this boot's Perimeter credentials in /run/perimeter and its volume unlock.
@@ -40,6 +41,8 @@ type workspace struct {
 	perimeter string // directory of the Perimeter identity and Perimeter pin
 	uid, gid  int    // the sandbox user, who reads both
 	unlock    string // workspace-unlock
+	// memberKeys lists the SSH keys the owner lets log in besides itself, on the volume.
+	memberKeys string
 	// network restarts perimeter-network once systemd runs it.
 	network func(context.Context) error
 
@@ -57,6 +60,10 @@ type status struct {
 type unlockInput struct {
 	DiskKey         string `json:"disk_key"`
 	AllowInitialize bool   `json:"allow_initialize"`
+}
+
+type memberInput struct {
+	Key string `json:"key"`
 }
 
 type enrollInput struct {
@@ -159,6 +166,35 @@ func (w *workspace) open(ctx context.Context, in unlockInput) (status, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.openLocked(ctx, disk, in.AllowInitialize)
+}
+
+// members adds or removes one key, unless change is empty, and lists the keys. sshd reads them from the volume, so a locked bunker admits no members.
+func (w *workspace) members(ctx context.Context, change, value string) ([]string, error) {
+	var key string
+	if change != "" {
+		parsed, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+		if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+			return nil, errors.New("a member must be one SSH public key without options")
+		}
+		key = authorizedKey(parsed)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if volume, err := w.run(ctx, nil, "--status"); err != nil || strings.TrimSpace(volume) != "unlocked" {
+		return nil, errWorkspaceLocked
+	}
+	data, err := os.ReadFile(w.memberKeys)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	keys := slices.DeleteFunc(strings.Split(string(data), "\n"), func(k string) bool { return k == "" || k == key })
+	if change == "add" {
+		keys = append(keys, key)
+	}
+	if change == "" {
+		return keys, nil
+	}
+	return keys, os.WriteFile(w.memberKeys, []byte(strings.Join(keys, "\n")+"\n"), 0o644)
 }
 
 // identity is the installed Perimeter identity, or nil.
