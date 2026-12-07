@@ -195,11 +195,12 @@ func keysMain([]string) error {
 
 // unlockMain is workspace-unlock, which the CLI runs over SSH as the sandbox user: it sends the
 // key on stdin to the volume worker, initializing a blank volume when asked, or with --status
-// reports whether the workspace is unlocked.
+// reports whether the workspace is unlocked, or with --legacy opens the old volume named legacy.
 func unlockMain(args []string) error {
 	initialize, status := slices.Equal(args, []string{"--initialize"}), slices.Equal(args, []string{"--status"})
-	if len(args) > 0 && !initialize && !status {
-		return errors.New("usage: workspace-unlock [--initialize | --status] < key")
+	legacy := slices.Equal(args, []string{"--legacy"})
+	if len(args) > 0 && !initialize && !status && !legacy {
+		return errors.New("usage: workspace-unlock [--initialize | --status | --legacy] < key")
 	}
 	if os.Geteuid() != 0 {
 		return syscall.Exec("/usr/bin/sudo", append([]string{"sudo", "-n", "--", unlockPath}, args...), os.Environ())
@@ -212,6 +213,9 @@ func unlockMain(args []string) error {
 	defer clear(key)
 	if err != nil {
 		return err
+	}
+	if legacy {
+		return unlockLegacyVolume(context.Background(), key)
 	}
 	return unlockVolume(context.Background(), workspaceDisk, key, initialize)
 }

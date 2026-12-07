@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -33,6 +34,8 @@ const (
 	volumeFormat   = 0x02
 	maxVolumeReply = 256
 	volumeConnect  = 10 * time.Second
+	legacyControl  = "/run/tinfoil/volumes/legacy/control.sock"
+	legacyFormat   = 0x01
 )
 
 var (
@@ -256,9 +259,9 @@ func unlockVolume(ctx context.Context, mount string, key []byte, initialize bool
 	if initialize {
 		operation = 'i'
 	}
-	reply, err := askVolume(ctx, operation, key)
+	reply, err := askVolume(ctx, volumeControl, volumeFormat, operation, key)
 	if err == nil && initialize && reply == "rejected" {
-		reply, err = askVolume(ctx, 'u', key)
+		reply, err = askVolume(ctx, volumeControl, volumeFormat, 'u', key)
 	}
 	// A previous request may have opened the disk before its reply was lost.
 	if (err != nil || reply == "") && mounted(mount) {
@@ -270,8 +273,19 @@ func unlockVolume(ctx context.Context, mount string, key []byte, initialize bool
 	return err
 }
 
-func askVolume(ctx context.Context, operation byte, key []byte) (string, error) {
-	conn, err := (&net.Dialer{Timeout: volumeConnect}).DialContext(ctx, "unixpacket", volumeControl)
+// unlockLegacyVolume opens a pre-Argon2id volume with the key file confidential-ubuntu's workspace-unlock hashed.
+func unlockLegacyVolume(ctx context.Context, key []byte) error {
+	digest := sha512.Sum512(key)
+	defer clear(digest[:])
+	reply, err := askVolume(ctx, legacyControl, legacyFormat, 'u', digest[:])
+	if err == nil && reply != "ok" {
+		err = fmt.Errorf("volume worker answered %q", reply)
+	}
+	return err
+}
+
+func askVolume(ctx context.Context, control string, format, operation byte, key []byte) (string, error) {
+	conn, err := (&net.Dialer{Timeout: volumeConnect}).DialContext(ctx, "unixpacket", control)
 	if err != nil {
 		return "", err
 	}
@@ -279,7 +293,7 @@ func askVolume(ctx context.Context, operation byte, key []byte) (string, error) 
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
 	}
-	request := append([]byte{volumeFormat, operation}, key...)
+	request := append([]byte{format, operation}, key...)
 	defer clear(request)
 	if _, err := conn.Write(request); err != nil {
 		return "", err
