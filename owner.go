@@ -70,27 +70,46 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	var route func(Call) func(context.Context) (any, error)
 	switch {
 	case authorizedKey(signer) == authorizedKey(s.key):
-		route = s.ownerRoute
+		s.serveOwner(r.Context(), c, hello)
 	case s.isMember(r.Context(), signer):
-		route = s.memberRoute
+		s.serveMember(r.Context(), c, hello)
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errSignature.Error())
-		return
 	}
+}
+
+// serveOwner gives the measured owner every call or a shell.
+func (s *ownerServer) serveOwner(ctx context.Context, c *Channel, hello ownerHello) {
 	switch hello.Open {
 	case "rpc":
-		c.ServeRPC(r.Context(), maxOwnerBytes, func(ctx context.Context, call Call) Reply {
-			effect := route(call)
+		c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
+			effect := s.ownerRoute(call)
 			if effect == nil {
 				return respond(nil, errMalformed)
 			}
 			return respond(effect(ctx))
 		})
 	case "shell":
-		s.shells.serve(r.Context(), c, hello.Cols, hello.Rows)
+		s.shells.serve(ctx, c, hello.Cols, hello.Rows)
+	default:
+		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
+	}
+}
+
+// serveMember gives a listed member a shell or the endorsement, and nothing else.
+func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHello) {
+	switch hello.Open {
+	case "rpc":
+		c.ServeRPC(ctx, maxOwnerBytes, func(_ context.Context, call Call) Reply {
+			if call.Method+" "+call.Path == "GET /endorsement" && len(call.Body) == 0 {
+				return respond(s.workspace.endorsed())
+			}
+			return respond(nil, errMalformed)
+		})
+	case "shell":
+		s.shells.serve(ctx, c, hello.Cols, hello.Rows)
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 	}
@@ -142,14 +161,6 @@ func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 				return s.workspace.members(ctx, change, in.Key, in.Endorsement)
 			}
 		}
-	}
-	return nil
-}
-
-// memberRoute binds the one call a member may make besides opening a shell.
-func (s *ownerServer) memberRoute(call Call) func(context.Context) (any, error) {
-	if call.Method+" "+call.Path == "GET /endorsement" && len(call.Body) == 0 {
-		return func(context.Context) (any, error) { return s.workspace.endorsed() }
 	}
 	return nil
 }
