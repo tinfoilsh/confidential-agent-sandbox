@@ -40,7 +40,7 @@ models:
 
 containers:
   - name: "workspace"
-    image: "ghcr.io/tinfoilsh/confidential-agent-sandbox@sha256:a37ad20683e56e9b46b16a03b32db5423154d783b4df660e2ec138986e2ab310" # rewritten at release
+    image: "ghcr.io/tinfoilsh/confidential-agent-sandbox@sha256:93ed814887c29aa2505b863754a8886ecb839456314b875573457d03d1ae8bc5" # v0.1.52
     # runtime: nvidia
     # gpus: all
     restart: on-failure
