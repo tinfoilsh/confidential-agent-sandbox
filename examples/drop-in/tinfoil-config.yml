@@ -23,6 +23,8 @@ containers:
   - name: "workspace"
     image: "<REGISTRY>/<NAME>@sha256:<DIGEST>"
     restart: on-failure
+    # Lets sing-box route every connection through the Perimeter, as in the full image.
+    cvm_admin: true
     read_only: false
     attestation: true
     networks: [dev]

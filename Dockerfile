@@ -7,6 +7,13 @@
 ARG BASE_IMAGE=docker.io/library/ubuntu:24.04@sha256:224a1869083a311ef3f13648a154ba79832fbef6364d31493642ca03082da254
 
 FROM golang:1.26-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS build
+ARG SING_BOX_VERSION=1.14.3
+ARG SING_BOX_SHA256=e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee
+RUN wget -qO /tmp/sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" \
+    && echo "${SING_BOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/sing-box.tar.gz -C /tmp \
+    && install -D "/tmp/sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" /tinfoil/sing-box \
+    && install -D -m 0644 "/tmp/sing-box-${SING_BOX_VERSION}-linux-amd64/LICENSE" /tinfoil/licenses/sing-box/LICENSE
 COPY go.mod go.sum *.go /src/
 WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /tinfoil/bunker .
@@ -23,8 +30,6 @@ ARG DOCKER_VERSION=29.6.2
 ARG DOCKER_SHA256=d6204aea92238e2453d5445c885b9d2e5eb8f82915568ec50edf9dbe12a3ac74
 ARG BUILDX_VERSION=0.37.1
 ARG BUILDX_SHA256=9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b
-ARG SING_BOX_VERSION=1.14.3
-ARG SING_BOX_SHA256=e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee
 
 RUN yes | DEBIAN_FRONTEND=noninteractive unminimize \
     && rm -f /etc/dpkg/dpkg.cfg.d/docker-apt-speedup \
@@ -85,16 +90,11 @@ RUN curl -fsSL --retry 3 "https://download.docker.com/linux/static/stable/x86_64
     && echo "${BUILDX_SHA256}  /usr/local/lib/docker/cli-plugins/docker-buildx" | sha256sum -c - \
     && chmod 0755 /usr/local/lib/docker/cli-plugins/docker-buildx
 
-RUN curl -fsSL --retry 3 "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" -o /tmp/sing-box.tar.gz \
-    && echo "${SING_BOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/sing-box.tar.gz --strip-components=1 -C /usr/local/bin "sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" \
-    && mkdir -p /usr/local/share/licenses/sing-box \
-    && tar -xOzf /tmp/sing-box.tar.gz "sing-box-${SING_BOX_VERSION}-linux-amd64/LICENSE" > /usr/local/share/licenses/sing-box/LICENSE \
-    && rm /tmp/sing-box.tar.gz
-
 COPY --chmod=0755 entrypoint.sh /entrypoint
 COPY rootfs/ /
 COPY --from=build /tinfoil/bunker /usr/local/libexec/workspace-attestation
+COPY --from=build /tinfoil/sing-box /usr/local/bin/sing-box
+COPY --from=build /tinfoil/licenses /usr/local/share/licenses
 ARG SANDBOX_VERSION=dev
 RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     && chmod 0440 /etc/sudoers.d/90-sandbox \

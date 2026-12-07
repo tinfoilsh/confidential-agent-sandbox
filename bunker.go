@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -41,14 +39,17 @@ const (
 	// publishedRoute is where the Perimeter reaches the owner endpoint, as in perimeter-reverse.conf.
 	publishedRoute = "127.0.0.1:443"
 	// sshRoute is where the image's sshd answers and the Perimeter reaches it.
-	sshRoute    = "127.0.0.1:22"
-	sshdPath    = "/usr/sbin/sshd"
-	egressProxy = "127.0.0.1:13128"
+	sshRoute      = "127.0.0.1:22"
+	sshdPath      = "/usr/sbin/sshd"
+	singBoxPath   = "/tinfoil/sing-box"
+	singBoxConfig = dropInState + "/sing-box.json"
+	// perimeterDNS is sing-box's resolver on its TUN, which keeps DNS inside the Perimeter.
+	perimeterDNS = "nameserver 100.127.255.2\noptions timeout:1 attempts:2\n"
+	resolvConf   = "/etc/resolv.conf"
 	// sshdRuntime is Debian's privilege separation directory, which the tmpfs on /run hides.
 	sshdRuntime = "/run/sshd"
 
 	connectTimeout    = 10 * time.Second
-	headerTimeout     = 10 * time.Second
 	keepAliveInterval = 15 * time.Second
 	retryDelay        = 2 * time.Second
 )
@@ -60,7 +61,6 @@ var (
 	// The CA bundles of common distributions; the first found is extended with the Perimeter's CA.
 	systemBundles    = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}
 	caVariables      = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"}
-	proxyVariables   = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
 	forwardedSignals = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2}
 )
 
@@ -130,11 +130,9 @@ func dropIn(command []string) error {
 	}
 	ticker.Stop()
 	if perimeter {
-		listener, err := net.Listen("tcp", egressProxy)
-		if err != nil {
+		if err := os.WriteFile(resolvConf, []byte(perimeterDNS), 0o644); err != nil {
 			return err
 		}
-		go (&http.Server{Handler: out, ReadHeaderTimeout: headerTimeout}).Serve(listener)
 		go out.run(w)
 		// The command starts with the Perimeter's CA when the first connection gets it.
 		select {
@@ -167,14 +165,31 @@ func dropIn(command []string) error {
 
 func egressEnv() []string {
 	var env []string
-	for _, name := range proxyVariables {
-		env = append(env, name+"=http://"+egressProxy)
-	}
 	for _, name := range caVariables {
 		env = append(env, name+"="+dropInBundle)
 	}
-	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+	return env
 }
+
+// singBoxTemplate routes as the full image's perimeter network does, but over SSH from sing-box
+// itself. It takes the Perimeter's host, port and user, the identity file and the pinned host key.
+// Connections to the Perimeter and to the shim's network stay off the TUN.
+const singBoxTemplate = `{
+  "log": {"level": "warn"},
+  "dns": {
+    "servers": [{"type": "hosts", "tag": "hosts"}, {"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"}],
+    "rules": [{"query_type": ["A"], "server": "fakeip"}, {"action": "predefined", "rcode": "NOERROR"}]
+  },
+  "inbounds": [{"type": "tun", "interface_name": "perimeter0", "address": ["100.127.255.1/30"],
+    "auto_route": true, "route_exclude_address": ["%[1]s/32", "172.31.255.0/30"]}],
+  "outbounds": [{"type": "ssh", "tag": "perimeter", "server": %[1]q, "server_port": %[2]s, "user": %[3]q,
+    "private_key_path": %[4]q, "host_key": [%[5]q]}],
+  "route": {
+    "rules": [{"network": "icmp", "action": "reject"}, {"action": "sniff"},
+      {"protocol": "dns", "action": "hijack-dns"}, {"network": "udp", "action": "reject"}],
+    "final": "perimeter"
+  }
+}`
 
 // loginShell runs the user's shell from /etc/passwd as a login shell in its home, or else /bin/sh in /.
 func loginShell(env []string) *exec.Cmd {
@@ -253,122 +268,77 @@ func forward(listener net.Listener, target string) error {
 	}
 }
 
-// egress carries connections through the Perimeter as the identity the owner enrolled.
+// egress routes every connection through the Perimeter by hostname: sing-box answers DNS with
+// placeholder addresses on its TUN and opens each connection over SSH by the name they stand for.
 type egress struct {
-	mu      sync.Mutex
-	client  *ssh.Client
-	forward *httputil.ReverseProxy
-	// first closes after the first connection attempt.
+	mu  sync.Mutex
+	cmd *exec.Cmd
+	// first closes once the command can start: the Perimeter's CA is trusted, or sing-box stopped.
 	first chan struct{}
 	once  sync.Once
 }
 
 func newEgress() *egress {
-	e := &egress{first: make(chan struct{})}
-	e.forward = &httputil.ReverseProxy{Rewrite: func(*httputil.ProxyRequest) {}, Transport: &http.Transport{DialContext: e.dial}}
-	return e
+	return &egress{first: make(chan struct{})}
 }
 
-// run keeps one connection to the Perimeter, again after it drops or the owner re-enrolls.
+// run keeps sing-box running, again after it stops or the owner re-enrolls.
 func (e *egress) run(w *workspace) {
 	for {
-		client, err := e.connect(w)
+		err := e.serve(w)
 		e.once.Do(func() { close(e.first) })
-		if err == nil {
-			err = client.Wait()
-		}
 		log.Printf("perimeter egress: %v", err)
 		time.Sleep(retryDelay)
 	}
 }
 
-func (e *egress) connect(w *workspace) (*ssh.Client, error) {
-	signer, err := w.identity()
-	if err == nil && signer == nil {
-		err = errors.New("no Perimeter identity is enrolled")
-	}
-	if err != nil {
-		return nil, err
-	}
+// serve runs sing-box as the enrolled identity, pinning the Perimeter, until it stops.
+func (e *egress) serve(w *workspace) error {
 	pin, err := os.ReadFile(filepath.Join(w.perimeter, perimeterPinFile))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	host, _, _, _, err := ssh.ParseAuthorizedKey(bytes.TrimPrefix(pin, []byte(perimeterPinHost)))
-	if err != nil {
-		return nil, err
+	host, port, _ := net.SplitHostPort(perimeterAddress)
+	hostKey := strings.TrimSpace(strings.TrimPrefix(string(pin), perimeterPinHost))
+	config := fmt.Sprintf(singBoxTemplate, host, port, perimeterUser, filepath.Join(w.perimeter, agentIdentityFile), hostKey)
+	if err := os.WriteFile(singBoxConfig, []byte(config), 0o600); err != nil {
+		return err
 	}
-	client, err := dialPerimeter(&ssh.ClientConfig{User: perimeterUser,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(host)})
-	if err != nil {
-		return nil, err
-	}
-	if err := trustPerimeter(client); err != nil {
-		client.Close()
-		return nil, err
+	cmd := exec.Command(singBoxPath, "run", "-c", singBoxConfig)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
 	}
 	e.mu.Lock()
-	e.client = client
+	e.cmd = cmd
 	e.mu.Unlock()
-	return client, nil
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	for err := trustPerimeter(); err != nil; err = trustPerimeter() {
+		log.Printf("perimeter CA: %v", err)
+		select {
+		case err := <-exited:
+			return err
+		case <-time.After(retryDelay):
+		}
+	}
+	e.once.Do(func() { close(e.first) })
+	return fmt.Errorf("sing-box stopped: %v", <-exited)
 }
 
 // restart reconnects with a newly enrolled identity or Perimeter pin.
 func (e *egress) restart() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.client != nil {
-		e.client.Close()
+	if e.cmd != nil {
+		e.cmd.Process.Signal(syscall.SIGTERM)
 	}
-}
-
-// dial opens a connection through the Perimeter by hostname, which its policy and connectors match.
-func (e *egress) dial(ctx context.Context, _, address string) (net.Conn, error) {
-	e.mu.Lock()
-	client := e.client
-	e.mu.Unlock()
-	if client == nil {
-		return nil, errors.New("not connected to the Perimeter")
-	}
-	return client.DialContext(ctx, "tcp", address)
-}
-
-// ServeHTTP proxies one request, or with CONNECT one connection, through the Perimeter.
-func (e *egress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodConnect {
-		e.forward.ServeHTTP(w, r)
-		return
-	}
-	upstream, err := e.dial(r.Context(), "tcp", r.Host)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	conn, buffered, err := http.NewResponseController(w).Hijack()
-	if err == nil {
-		_, err = conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
-	}
-	if n := buffered.Reader.Buffered(); err == nil && n > 0 {
-		early, _ := buffered.Reader.Peek(n)
-		_, err = upstream.Write(early)
-	}
-	if err != nil {
-		upstream.Close()
-		if conn != nil {
-			conn.Close()
-		}
-		return
-	}
-	splice(conn, upstream)
 }
 
 // trustPerimeter writes the system's CA bundle with the Perimeter's CA, which signs the
 // connections the Perimeter terminates to add credentials.
-func trustPerimeter(client *ssh.Client) error {
-	api := &http.Client{Timeout: connectTimeout, Transport: &http.Transport{DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-			return client.DialContext(ctx, "tcp", address)
-		}}}
+func trustPerimeter() error {
+	api := &http.Client{Timeout: connectTimeout}
 	response, err := api.Get("http://" + perimeterAPI + "/connections")
 	if err != nil {
 		return err
