@@ -75,12 +75,12 @@ func LoadKey(path string) (noise.DHKey, error) {
 	return noise.DHKey{Private: private.Bytes(), Public: private.PublicKey().Bytes()}, nil
 }
 
-// Accept upgrades r and runs an NK handshake bound to prologue. The owner's first message
-// signs the handshake hash with its measured key and is decoded into hello.
-func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue string, owner ssh.PublicKey, hello any) (*Channel, error) {
+// Accept upgrades r and runs an NK handshake bound to prologue. The first message names a key,
+// signs the handshake hash with it, and is decoded into hello. The caller decides what that key may do.
+func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue string, hello any) (*Channel, ssh.PublicKey, error) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conn.SetReadLimit(noise.MaxMsgLen)
 	ctx, cancel := context.WithTimeout(r.Context(), sessionTimeout)
@@ -101,21 +101,24 @@ func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue st
 		err = conn.Write(ctx, websocket.MessageBinary, message)
 	}
 	var signed struct {
+		Key       string `json:"key"`
 		Signature []byte `json:"signature"`
 	}
+	var signer ssh.PublicKey
 	if err == nil {
 		message, err = c.Read(ctx, frameBytes)
 	}
 	if err != nil || json.Unmarshal(message, &signed) != nil || json.Unmarshal(message, hello) != nil {
 		err = errMalformed
-	} else if owner.Verify(append([]byte(sessionContext), hs.ChannelBinding()...), &ssh.Signature{Format: owner.Type(), Blob: signed.Signature}) != nil {
+	} else if signer, _, _, _, err = ssh.ParseAuthorizedKey([]byte(signed.Key)); err != nil ||
+		signer.Verify(append([]byte(sessionContext), hs.ChannelBinding()...), &ssh.Signature{Format: signer.Type(), Blob: signed.Signature}) != nil {
 		err = errSignature
 	}
 	if err != nil {
 		conn.Close(websocket.StatusPolicyViolation, err.Error())
-		return nil, err
+		return nil, nil, err
 	}
-	return c, nil
+	return c, signer, nil
 }
 
 // Read returns the next whole message, refusing one longer than limit.

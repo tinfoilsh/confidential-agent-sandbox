@@ -40,7 +40,7 @@ type shellInput struct {
 	} `json:"resize"`
 }
 
-// shells serves the measured owner's terminals, each for as long as its socket.
+// shells serves the owner's and members' terminals, each for as long as its socket.
 type shells struct {
 	// command starts a login shell as the sandbox user.
 	command func() *exec.Cmd

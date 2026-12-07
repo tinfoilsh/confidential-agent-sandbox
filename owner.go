@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -23,7 +24,8 @@ const (
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves sessions signed by the measured owner for this instance.
+// ownerServer serves the owner socket. The measured owner may make every call, members listed on the
+// unlocked volume may open shells and read the endorsement, and every other key is refused.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -64,39 +66,74 @@ func respond(value any, err error) Reply {
 
 func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var hello ownerHello
-	c, err := Accept(w, r, s.sessionKey, ownerProtocol, s.key, &hello)
+	c, signer, err := Accept(w, r, s.sessionKey, ownerProtocol, &hello)
 	if err != nil {
 		return
 	}
+	switch {
+	case authorizedKey(signer) == authorizedKey(s.key):
+		s.serveOwner(r.Context(), c, hello)
+	case s.isMember(r.Context(), signer):
+		s.serveMember(r.Context(), c, hello)
+	default:
+		c.Conn.Close(websocket.StatusPolicyViolation, errSignature.Error())
+	}
+}
+
+// serveOwner gives the measured owner every call or a shell.
+func (s *ownerServer) serveOwner(ctx context.Context, c *Channel, hello ownerHello) {
 	switch hello.Open {
 	case "rpc":
-		c.ServeRPC(r.Context(), maxOwnerBytes, func(ctx context.Context, call Call) Reply {
-			effect := s.route(call)
+		c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
+			effect := s.ownerRoute(call)
 			if effect == nil {
 				return respond(nil, errMalformed)
 			}
 			return respond(effect(ctx))
 		})
 	case "shell":
-		s.shells.serve(r.Context(), c, hello.Cols, hello.Rows)
+		s.shells.serve(ctx, c, hello.Cols, hello.Rows)
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 	}
 }
 
-// serveLocal answers root's calls on the owner socket with the session's routes.
+// serveMember gives a listed member a shell or the endorsement, and nothing else.
+func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHello) {
+	switch hello.Open {
+	case "rpc":
+		c.ServeRPC(ctx, maxOwnerBytes, func(_ context.Context, call Call) Reply {
+			if call.Method+" "+call.Path == "GET /endorsement" && len(call.Body) == 0 {
+				return respond(s.workspace.endorsed())
+			}
+			return respond(nil, errMalformed)
+		})
+	case "shell":
+		s.shells.serve(ctx, c, hello.Cols, hello.Rows)
+	default:
+		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
+	}
+}
+
+// isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
+func (s *ownerServer) isMember(ctx context.Context, key ssh.PublicKey) bool {
+	members, err := s.workspace.members(ctx, "", "", "")
+	return err == nil && slices.Contains(members, authorizedKey(key))
+}
+
+// serveLocal answers root's calls on the owner socket with the owner's routes.
 func (s *ownerServer) serveLocal(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxOwnerBytes))
 	reply := respond(nil, errMalformed)
-	if effect := s.route(Call{Method: r.Method, Path: r.URL.Path, Body: body}); err == nil && effect != nil {
+	if effect := s.ownerRoute(Call{Method: r.Method, Path: r.URL.Path, Body: body}); err == nil && effect != nil {
 		reply = respond(effect(r.Context()))
 	}
 	w.WriteHeader(reply.Status)
 	w.Write(reply.Body)
 }
 
-// route binds a call to its effect.
-func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
+// ownerRoute binds an owner call to its effect.
+func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 	if (call.Method == http.MethodGet) != (len(call.Body) == 0) {
 		return nil
 	}
@@ -115,12 +152,14 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 			return func(ctx context.Context) (any, error) { return s.workspace.open(context.WithoutCancel(ctx), in) }
 		}
 	case "GET /members":
-		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "") }
+		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "", "") }
 	case "POST /members/add", "POST /members/remove":
 		var in memberInput
 		if json.Unmarshal(call.Body, &in) == nil {
 			change := strings.TrimPrefix(call.Path, "/members/")
-			return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, change, in.Key) }
+			return func(ctx context.Context) (any, error) {
+				return s.workspace.members(ctx, change, in.Key, in.Endorsement)
+			}
 		}
 	}
 	return nil
