@@ -31,9 +31,8 @@ from urllib.parse import urlsplit
 
 
 AGENT_HOST = "agent.perimeter"
-# Sandbox images ship these; the enable and network commands appear only there.
+# Sandbox images ship sing-box; the env command appears only there.
 SING_BOX = Path("/usr/local/bin/sing-box")
-SYSTEM_CA = Path("/usr/local/share/ca-certificates/perimeter.crt")
 # Written by ./install.sh --daemon for the local Perimeter.
 DAEMON_SSH_CONFIG = Path.home() / ".local/share/perimeter/server/ssh_config"
 
@@ -849,51 +848,6 @@ def policy_command(client, args):
         return 0
 
 
-def network_config(socks_port):
-    # FakeIP keeps the hostname intact through the TUN and SSH SOCKS hop.
-    # No upstream DNS or direct outbound exists in this configuration.
-    # The CVM lacks IPv6 policy routing; FakeIP only answers A queries.
-    return {
-        "log": {"level": "warn"},
-        "dns": {
-            "servers": [{"type": "hosts", "tag": "hosts"},
-                        {"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"}],
-            "rules": [{"query_type": ["A"], "server": "fakeip"},
-                      {"action": "predefined", "rcode": "NOERROR"}],
-        },
-        "inbounds": [{"type": "tun", "interface_name": "perimeter0",
-                      "address": ["100.127.255.1/30"],
-                      "auto_route": True, "route_exclude_address": ["10.254.0.1/32", "172.31.255.0/30"]}],
-        "outbounds": [{"type": "socks", "tag": "monitor", "server": "127.0.0.1",
-                       "server_port": socks_port, "network": "tcp"}],
-        "route": {
-            # SOCKS cannot carry ICMP. Reject it before the TUN synthesizes replies.
-            "rules": [{"network": "icmp", "action": "reject"},
-                      {"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"},
-                      {"network": "udp", "action": "reject"}],
-            "final": "monitor",
-        },
-    }
-
-
-def network_command(client):
-    if os.geteuid() != 0:
-        raise MonitorError("system-wide routing requires root; use systemctl start perimeter-network")
-    with Session(client) as session:
-        ca = client.connections()["ca"]
-        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=ca)
-        if not SYSTEM_CA.exists() or SYSTEM_CA.read_text() != ca:
-            temporary = SYSTEM_CA.with_suffix(".tmp")
-            temporary.write_text(ca)
-            temporary.chmod(0o644)
-            temporary.replace(SYSTEM_CA)
-        subprocess.run(["update-ca-certificates", "--fresh"], check=True)
-        config = session.directory / "sing-box.json"
-        config.write_text(json.dumps(network_config(session.socks_port)))
-        # run_child tears down the TUN on tunnel loss. Host containment stays active.
-        return run_child(session, [str(SING_BOX), "run", "-c", str(config)], os.environ.copy())
-
-
 def parser():
     p = argparse.ArgumentParser(
         prog="perimeter",
@@ -931,7 +885,6 @@ def parser():
     catalog = commands.add_parser("catalog", help="list connection types available for owner-reviewed setup")
     catalog.add_argument("--json", action="store_true", help="show complete safe catalog metadata as JSON")
     if SING_BOX.exists():
-        commands.add_parser("network", help="run the system-wide SSH/TUN service (root only)")
         commands.add_parser("env", help="print exports of credential placeholders and Git setup for this shell")
     vm = vm_module()
     if vm:
@@ -959,10 +912,10 @@ def main(argv=None):
             return policy_command(client, args)
         if args.command == "env":
             return env_command(client)
-        if args.command in ("run", "shell", "mcp", "network"):
+        if args.command in ("run", "shell", "mcp"):
             if sys.version_info < (3, 11):
-                raise MonitorError("run, shell, mcp serve and network require Python 3.11 or newer")
-            return network_command(client) if args.command == "network" else managed_command(client, args)
+                raise MonitorError("run, shell and mcp serve require Python 3.11 or newer")
+            return managed_command(client, args)
         if args.command == "connections":
             connections = client.connections()["connections"]
             if args.json:

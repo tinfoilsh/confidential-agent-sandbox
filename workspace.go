@@ -8,9 +8,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,10 +28,14 @@ const (
 	diskKeySize       = 32
 	// Formatting a new workspace can take minutes.
 	unlockTimeout = 10 * time.Minute
+
+	volumeControl  = "/run/tinfoil/volumes/workspace/control.sock"
+	volumeFormat   = 0x02
+	maxVolumeReply = 256
+	volumeConnect  = 10 * time.Second
 )
 
 var (
-	volumeStates        = []string{"unlocked", "locked"}
 	errIdentityConflict = ownerError{"identity_conflict", http.StatusConflict}
 	errWorkspaceLocked  = ownerError{"the workspace is locked; unlock it first", http.StatusConflict}
 )
@@ -40,7 +45,7 @@ type workspace struct {
 	instance  string
 	perimeter string // directory of the Perimeter identity and Perimeter pin
 	uid, gid  int    // the sandbox user, who reads both
-	unlock    string // workspace-unlock
+	mount     string // where the workspace volume is mounted
 	// memberKeys lists the SSH keys the owner lets log in besides itself, on the volume.
 	memberKeys string
 	// endorsement is the owner's signature over this bunker's name and key, which members check, on the volume.
@@ -77,13 +82,8 @@ type enrollInput struct {
 
 // status reports whether the volume is mounted, never inferred from missing files, and
 // the Perimeter identity and Perimeter pin this boot holds.
-func (w *workspace) status(ctx context.Context) (status, error) {
-	s := status{Protocol: ownerProtocol, InstanceID: w.instance}
-	volume, err := w.run(ctx, nil, "--status")
-	s.Volume = strings.TrimSpace(volume)
-	if err != nil || !slices.Contains(volumeStates, s.Volume) {
-		return s, fmt.Errorf("workspace status: %q %v", s.Volume, err)
-	}
+func (w *workspace) status() (status, error) {
+	s := status{Protocol: ownerProtocol, InstanceID: w.instance, Volume: volumeState(w.mount)}
 	agent, err := w.identity()
 	if agent != nil {
 		key := authorizedKey(agent.PublicKey())
@@ -147,16 +147,12 @@ func (w *workspace) enroll(ctx context.Context, in enrollInput) (status, error) 
 }
 
 func (w *workspace) openLocked(ctx context.Context, disk []byte, initialize bool) (status, error) {
-	args := []string{}
-	if initialize {
-		args = append(args, "--initialize")
-	}
 	unlockCtx, cancel := context.WithTimeout(ctx, unlockTimeout)
 	defer cancel()
-	if reply, err := w.run(unlockCtx, disk, args...); err != nil {
-		return status{}, ownerError{"unlock failed: " + strings.TrimSpace(reply), http.StatusBadGateway}
+	if err := unlockVolume(unlockCtx, w.mount, disk, initialize); err != nil {
+		return status{}, ownerError{"unlock failed: " + err.Error(), http.StatusBadGateway}
 	}
-	return w.status(ctx)
+	return w.status()
 }
 
 // open unlocks the volume with the disk key, or initializes it when allowed and blank.
@@ -173,7 +169,7 @@ func (w *workspace) open(ctx context.Context, in unlockInput) (status, error) {
 
 // members adds or removes one key, unless change is empty, and lists the keys. sshd reads them from the volume, so a locked bunker admits no members.
 // An endorsement given with the change replaces the stored one.
-func (w *workspace) members(ctx context.Context, change, value, endorsement string) ([]string, error) {
+func (w *workspace) members(change, value, endorsement string) ([]string, error) {
 	var key string
 	if change != "" {
 		parsed, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
@@ -184,7 +180,7 @@ func (w *workspace) members(ctx context.Context, change, value, endorsement stri
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if volume, err := w.run(ctx, nil, "--status"); err != nil || strings.TrimSpace(volume) != "unlocked" {
+	if !mounted(w.mount) {
 		return nil, errWorkspaceLocked
 	}
 	data, err := os.ReadFile(w.memberKeys)
@@ -253,12 +249,71 @@ func (w *workspace) install(name string, data []byte) (bool, error) {
 	return err == nil, err
 }
 
-// run invokes workspace-unlock with input on stdin and returns its output.
-func (w *workspace) run(ctx context.Context, input []byte, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, w.unlock, args...)
-	command.Stdin = bytes.NewReader(input)
-	output, err := command.CombinedOutput()
-	return strings.ToValidUTF8(string(output), ""), err
+// unlockVolume sends key to the CVM's volume worker, which formats only a blank volume and
+// rejects initializing any other.
+func unlockVolume(ctx context.Context, mount string, key []byte, initialize bool) error {
+	operation := byte('u')
+	if initialize {
+		operation = 'i'
+	}
+	reply, err := askVolume(ctx, operation, key)
+	if err == nil && initialize && reply == "rejected" {
+		reply, err = askVolume(ctx, 'u', key)
+	}
+	// A previous request may have opened the disk before its reply was lost.
+	if (err != nil || reply == "") && mounted(mount) {
+		return nil
+	}
+	if err == nil && reply != "ok" {
+		err = fmt.Errorf("volume worker answered %q", reply)
+	}
+	return err
+}
+
+func askVolume(ctx context.Context, operation byte, key []byte) (string, error) {
+	conn, err := (&net.Dialer{Timeout: volumeConnect}).DialContext(ctx, "unixpacket", volumeControl)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
+	}
+	request := append([]byte{volumeFormat, operation}, key...)
+	defer clear(request)
+	if _, err := conn.Write(request); err != nil {
+		return "", err
+	}
+	reply := make([]byte, maxVolumeReply)
+	n, err := conn.Read(reply)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return string(reply[:n]), err
+}
+
+func volumeState(mount string) string {
+	if mounted(mount) {
+		return "unlocked"
+	}
+	return "locked"
+}
+
+// mounted reports whether the unlocked volume is at mount: the worker mounts it as writable ext4.
+func mounted(mount string) bool {
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields, source, _ := strings.Cut(line, " - ")
+		point, filesystem := strings.Fields(fields), strings.Fields(source)
+		if len(point) >= 6 && len(filesystem) > 0 && point[4] == mount && filesystem[0] == "ext4" &&
+			slices.Contains(strings.Split(point[5], ","), "rw") {
+			return true
+		}
+	}
+	return false
 }
 
 // perimeterPin accepts exactly "ssh-ed25519 <key>" and returns its known_hosts line.

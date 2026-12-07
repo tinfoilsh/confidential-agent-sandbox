@@ -1,0 +1,50 @@
+# Any image built with the drop-in, as in this directory's Dockerfile, runs as a Bunker.
+cvm-version: 0.15.5-rc.3@sha256:2aec25a363b4eedc87d0d813d4cdf63885d2efbe13cbef87499afe2ab4d09454
+cpus: 4
+memory: 8192
+
+networks:
+  dev:
+    # The host permits only the assigned Perimeter after measured boot.
+    egress: open
+
+attested-keys:
+  - id: host-ssh
+    key: ecdsa-p256
+  - id: owner-session
+    key: x25519
+
+volumes:
+  - name: workspace
+    size: 30GiB
+    exec: true
+
+containers:
+  - name: "workspace"
+    image: "<REGISTRY>/<NAME>@sha256:<DIGEST>"
+    restart: on-failure
+    # systemd and the Perimeter's routing need it, as in the full image.
+    cvm_admin: true
+    stop_signal: SIGRTMIN+3
+    read_only: false
+    attestation: true
+    networks: [dev]
+    keys: [host-ssh, owner-session]
+    persistent_volumes: [workspace:/mnt/disk]
+    # Without a Perimeter, the CLI reaches sshd here.
+    ports:
+      - '22:22'
+    env:
+      - SANDBOX_OWNER_PUBLIC_KEY: ""
+      - SANDBOX_INSTANCE_ID: ""
+      - NO_MONITOR: ""
+    tmpfs:
+      /run: "rw,nosuid,nodev,mode=755"
+
+shim:
+  tls-mode: self-signed
+  upstream-port: 8080
+  authenticated: false
+  paths:
+    - /healthz
+    - /owner/ws

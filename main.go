@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -12,9 +14,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"os/user"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -22,10 +28,34 @@ const (
 	sandboxUser    = "sandbox"
 	systemdMarker  = "/run/systemd/system"
 	ownerSocket    = "/run/workspace/owner.sock"
+	// workspaceDisk is where a Bunker mounts its workspace volume.
+	workspaceDisk   = "/mnt/disk"
+	unlockPath      = "/usr/local/bin/workspace-unlock"
+	ownerKeysPath   = "/run/workspace/authorized_keys"
+	bootstrapConfig = "/run/workspace/perimeter-bootstrap.conf"
+	publisherUser   = "sandbox-v2:"
+	// perimeterState holds the enrolled Perimeter identity and Perimeter pin.
+	perimeterState = "/run/perimeter"
 )
 
+// helpers are the commands this binary also answers as, by name.
+var helpers = map[string]func(args []string) error{
+	"workspace-unlock":  unlockMain,
+	"workspace-keys":    keysMain,
+	"perimeter-network": networkMain,
+}
+
 func main() {
-	if err := run(); err != nil {
+	var err error
+	name := filepath.Base(os.Args[0])
+	if helper := helpers[name]; helper != nil {
+		log.SetFlags(0)
+		log.SetPrefix(name + ": ")
+		err = helper(os.Args[1:])
+	} else {
+		err = run()
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }
@@ -64,6 +94,10 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		// Owners reach this socket through SSH's forwarding, as the sandbox user.
+		if err := errors.Join(os.Chown(ownerSocket, -1, owner.workspace.gid), os.Chmod(ownerSocket, 0o660)); err != nil {
+			return err
+		}
 		// The pre-unlock daemon can close after systemd's has replaced the socket.
 		socket.(*net.UnixListener).SetUnlinkOnClose(false)
 		go func() { served <- socketServer.Serve(socket) }()
@@ -92,18 +126,13 @@ func healthHandler() http.Handler {
 
 // ownerAPI serves the measured owner, or nothing when the launch measured no owner.
 func ownerAPI() (*ownerServer, error) {
-	measured := os.Getenv("SANDBOX_OWNER_PUBLIC_KEY")
-	if measured == "" {
+	if os.Getenv("SANDBOX_OWNER_PUBLIC_KEY") == "" {
 		log.Print("no SANDBOX_OWNER_PUBLIC_KEY is measured; the owner API is disabled")
 		return nil, nil
 	}
-	key, err := parseOwnerKey(measured)
+	key, instance, err := measured()
 	if err != nil {
 		return nil, err
-	}
-	instance := os.Getenv("SANDBOX_INSTANCE_ID")
-	if !instancePattern.MatchString(instance) {
-		return nil, errors.New("SANDBOX_INSTANCE_ID must be a lowercase UUID")
 	}
 	sessionKey, err := LoadKey(sessionKeyPath)
 	if err != nil {
@@ -120,7 +149,7 @@ func ownerAPI() (*ownerServer, error) {
 	}
 	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
 	owner := &ownerServer{key: key, sessionKey: sessionKey, instance: instance,
-		workspace: &workspace{instance: instance, perimeter: "/run/perimeter", uid: uid, gid: gid, unlock: "/usr/local/bin/workspace-unlock",
+		workspace: &workspace{instance: instance, perimeter: perimeterState, uid: uid, gid: gid, mount: workspaceDisk,
 			memberKeys: "/mnt/disk/member_keys", endorsement: "/mnt/disk/endorsement",
 			network: func(ctx context.Context) error {
 				if !systemd() {
@@ -137,4 +166,52 @@ func ownerAPI() (*ownerServer, error) {
 				return nil
 			}}}
 	return owner, nil
+}
+
+// measured is the owner key and instance the launch measured.
+func measured() (ssh.PublicKey, string, error) {
+	key, err := parseOwnerKey(os.Getenv("SANDBOX_OWNER_PUBLIC_KEY"))
+	if err != nil {
+		return nil, "", err
+	}
+	instance := os.Getenv("SANDBOX_INSTANCE_ID")
+	if !instancePattern.MatchString(instance) {
+		return nil, "", errors.New("SANDBOX_INSTANCE_ID must be a lowercase UUID")
+	}
+	return key, instance, nil
+}
+
+// keysMain is workspace-keys: before sshd starts, it lets only the measured owner log in and
+// names this instance for the Perimeter's bootstrap route.
+func keysMain([]string) error {
+	key, instance, err := measured()
+	if err != nil {
+		return err
+	}
+	return errors.Join(
+		os.WriteFile(ownerKeysPath, []byte(authorizedKey(key)+"\n"), 0o644),
+		os.WriteFile(bootstrapConfig, []byte("User "+publisherUser+instance+"\n"), 0o644))
+}
+
+// unlockMain is workspace-unlock, which the CLI runs over SSH as the sandbox user: it sends the
+// key on stdin to the volume worker, initializing a blank volume when asked, or with --status
+// reports whether the workspace is unlocked.
+func unlockMain(args []string) error {
+	initialize, status := slices.Equal(args, []string{"--initialize"}), slices.Equal(args, []string{"--status"})
+	if len(args) > 0 && !initialize && !status {
+		return errors.New("usage: workspace-unlock [--initialize | --status] < key")
+	}
+	if os.Geteuid() != 0 {
+		return syscall.Exec("/usr/bin/sudo", append([]string{"sudo", "-n", "--", unlockPath}, args...), os.Environ())
+	}
+	if status {
+		fmt.Println(volumeState(workspaceDisk))
+		return nil
+	}
+	key, err := io.ReadAll(os.Stdin)
+	defer clear(key)
+	if err != nil {
+		return err
+	}
+	return unlockVolume(context.Background(), workspaceDisk, key, initialize)
 }

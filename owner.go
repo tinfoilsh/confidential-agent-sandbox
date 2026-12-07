@@ -73,7 +73,7 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case authorizedKey(signer) == authorizedKey(s.key):
 		s.serveOwner(r.Context(), c, hello)
-	case s.isMember(r.Context(), signer):
+	case s.isMember(signer):
 		s.serveMember(r.Context(), c, hello)
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errSignature.Error())
@@ -116,8 +116,8 @@ func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHe
 }
 
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
-func (s *ownerServer) isMember(ctx context.Context, key ssh.PublicKey) bool {
-	members, err := s.workspace.members(ctx, "", "", "")
+func (s *ownerServer) isMember(key ssh.PublicKey) bool {
+	members, err := s.workspace.members("", "", "")
 	return err == nil && slices.Contains(members, authorizedKey(key))
 }
 
@@ -139,7 +139,7 @@ func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 	}
 	switch call.Method + " " + call.Path {
 	case "GET /status":
-		return func(ctx context.Context) (any, error) { return s.workspace.status(ctx) }
+		return func(context.Context) (any, error) { return s.workspace.status() }
 	case "POST /enroll":
 		var in enrollInput
 		if json.Unmarshal(call.Body, &in) == nil {
@@ -152,13 +152,13 @@ func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 			return func(ctx context.Context) (any, error) { return s.workspace.open(context.WithoutCancel(ctx), in) }
 		}
 	case "GET /members":
-		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "", "") }
+		return func(context.Context) (any, error) { return s.workspace.members("", "", "") }
 	case "POST /members/add", "POST /members/remove":
 		var in memberInput
 		if json.Unmarshal(call.Body, &in) == nil {
 			change := strings.TrimPrefix(call.Path, "/members/")
-			return func(ctx context.Context) (any, error) {
-				return s.workspace.members(ctx, change, in.Key, in.Endorsement)
+			return func(context.Context) (any, error) {
+				return s.workspace.members(change, in.Key, in.Endorsement)
 			}
 		}
 	}

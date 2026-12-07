@@ -13,7 +13,7 @@ You never need a real credential.
 
 - **Bunker:** all traffic already goes through the Perimeter, which is the only
   egress, and its CA is trusted system-wide. `perimeter --help` lists the
-  `network` and `env` commands only here.
+  `env` command only here.
 - **Trusted device:** nothing is routed unless you go through the `perimeter`
   CLI or its SSH host.
 
