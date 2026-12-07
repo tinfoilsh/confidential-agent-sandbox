@@ -8,7 +8,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -23,7 +25,7 @@ const (
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves sessions signed by the measured owner for this instance.
+// ownerServer serves sessions signed by the measured owner for this instance, and members' shells and share.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -64,15 +66,16 @@ func respond(value any, err error) Reply {
 
 func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var hello ownerHello
-	c, err := Accept(w, r, s.sessionKey, ownerProtocol, s.key, &hello)
+	c, signer, err := Accept(w, r, s.sessionKey, ownerProtocol, s.admits, &hello)
 	if err != nil {
 		return
 	}
 	switch hello.Open {
 	case "rpc":
+		owner := authorizedKey(signer) == authorizedKey(s.key)
 		c.ServeRPC(r.Context(), maxOwnerBytes, func(ctx context.Context, call Call) Reply {
 			effect := s.route(call)
-			if effect == nil {
+			if effect == nil || !owner && call.Method+" "+call.Path != "GET /share" {
 				return respond(nil, errMalformed)
 			}
 			return respond(effect(ctx))
@@ -82,6 +85,12 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 	}
+}
+
+// admits the measured owner and, as sshd does, the members listed on the unlocked volume.
+func (s *ownerServer) admits(key ssh.PublicKey) bool {
+	members, _ := os.ReadFile(s.workspace.memberKeys)
+	return authorizedKey(key) == authorizedKey(s.key) || slices.Contains(strings.Split(string(members), "\n"), authorizedKey(key))
 }
 
 // serveLocal answers root's calls on the owner socket with the session's routes.
@@ -114,13 +123,15 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 		if json.Unmarshal(call.Body, &in) == nil {
 			return func(ctx context.Context) (any, error) { return s.workspace.open(context.WithoutCancel(ctx), in) }
 		}
+	case "GET /share":
+		return func(context.Context) (any, error) { return s.workspace.share() }
 	case "GET /members":
-		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "") }
+		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "", "") }
 	case "POST /members/add", "POST /members/remove":
 		var in memberInput
 		if json.Unmarshal(call.Body, &in) == nil {
 			change := strings.TrimPrefix(call.Path, "/members/")
-			return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, change, in.Key) }
+			return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, change, in.Key, in.Share) }
 		}
 	}
 	return nil

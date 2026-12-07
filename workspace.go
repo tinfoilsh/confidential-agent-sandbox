@@ -43,6 +43,8 @@ type workspace struct {
 	unlock    string // workspace-unlock
 	// memberKeys lists the SSH keys the owner lets log in besides itself, on the volume.
 	memberKeys string
+	// memberShare is the owner's signed name for this bunker, which members check, on the volume.
+	memberShare string
 	// network restarts perimeter-network once systemd runs it.
 	network func(context.Context) error
 
@@ -63,7 +65,8 @@ type unlockInput struct {
 }
 
 type memberInput struct {
-	Key string `json:"key"`
+	Key   string `json:"key"`
+	Share string `json:"share"`
 }
 
 type enrollInput struct {
@@ -169,7 +172,8 @@ func (w *workspace) open(ctx context.Context, in unlockInput) (status, error) {
 }
 
 // members adds or removes one key, unless change is empty, and lists the keys. sshd reads them from the volume, so a locked bunker admits no members.
-func (w *workspace) members(ctx context.Context, change, value string) ([]string, error) {
+// A share given with the change replaces the stored one.
+func (w *workspace) members(ctx context.Context, change, value, share string) ([]string, error) {
 	var key string
 	if change != "" {
 		parsed, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
@@ -194,7 +198,21 @@ func (w *workspace) members(ctx context.Context, change, value string) ([]string
 	if change == "" {
 		return keys, nil
 	}
+	if share != "" {
+		if err := os.WriteFile(w.memberShare, []byte(share), 0o600); err != nil {
+			return nil, err
+		}
+	}
 	return keys, os.WriteFile(w.memberKeys, []byte(strings.Join(keys, "\n")+"\n"), 0o644)
+}
+
+// share is the share the owner last stored, or empty before the first member.
+func (w *workspace) share() (string, error) {
+	data, err := os.ReadFile(w.memberShare)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(data), err
 }
 
 // identity is the installed Perimeter identity, or nil.
