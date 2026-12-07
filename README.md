@@ -17,6 +17,10 @@ dashboard. The CLI and the terminal verify its attestation, and it opens in
 the browser at `https://terminal.tinfoil.sh/bunker/<id>`. It has no Tinfoil
 model providers; those need a Perimeter.
 
+To make another image a Bunker, copy in the drop-in image and start its command
+through it, as in `examples/drop-in`. It opens in the web terminal; the CLI
+cannot connect to it yet.
+
 SSH logins show a short Tinfoil welcome in place of Ubuntu's default MOTD.
 The release build stamps its version into the banner; local builds show `dev`
 unless built with `--build-arg SANDBOX_VERSION=...`. The connectivity hint uses
