@@ -70,15 +70,17 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	route := s.memberRoute
+	if authorizedKey(signer) == authorizedKey(s.key) {
+		route = s.route
+	}
 	switch hello.Open {
 	case "rpc":
-		owner := authorizedKey(signer) == authorizedKey(s.key)
 		c.ServeRPC(r.Context(), maxOwnerBytes, func(ctx context.Context, call Call) Reply {
-			effect := s.route(call)
-			if effect == nil || !owner && call.Method+" "+call.Path != "GET /endorsement" {
-				return respond(nil, errMalformed)
+			if effect := route(call); effect != nil {
+				return respond(effect(ctx))
 			}
-			return respond(effect(ctx))
+			return respond(nil, errMalformed)
 		})
 	case "shell":
 		s.shells.serve(r.Context(), c, hello.Cols, hello.Rows)
@@ -89,8 +91,11 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // admits the measured owner and, as sshd does, the members listed on the unlocked volume.
 func (s *ownerServer) admits(key ssh.PublicKey) bool {
-	members, _ := os.ReadFile(s.workspace.memberKeys)
-	return authorizedKey(key) == authorizedKey(s.key) || slices.Contains(strings.Split(string(members), "\n"), authorizedKey(key))
+	if authorizedKey(key) == authorizedKey(s.key) {
+		return true
+	}
+	members, err := os.ReadFile(s.workspace.memberKeys)
+	return err == nil && slices.Contains(strings.FieldsFunc(string(members), func(r rune) bool { return r == '\n' }), authorizedKey(key))
 }
 
 // serveLocal answers root's calls on the owner socket with the session's routes.
@@ -123,8 +128,6 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 		if json.Unmarshal(call.Body, &in) == nil {
 			return func(ctx context.Context) (any, error) { return s.workspace.open(context.WithoutCancel(ctx), in) }
 		}
-	case "GET /endorsement":
-		return func(context.Context) (any, error) { return s.workspace.endorsed() }
 	case "GET /members":
 		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "", "") }
 	case "POST /members/add", "POST /members/remove":
@@ -135,6 +138,14 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 				return s.workspace.members(ctx, change, in.Key, in.Endorsement)
 			}
 		}
+	}
+	return nil
+}
+
+// memberRoute binds the one call a member may make besides opening a shell.
+func (s *ownerServer) memberRoute(call Call) func(context.Context) (any, error) {
+	if call.Method+" "+call.Path == "GET /endorsement" && len(call.Body) == 0 {
+		return func(context.Context) (any, error) { return s.workspace.endorsed() }
 	}
 	return nil
 }
