@@ -9,7 +9,14 @@ ARG BASE_IMAGE=docker.io/library/ubuntu:24.04@sha256:224a1869083a311ef3f13648a15
 FROM golang:1.26-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS build
 COPY go.mod go.sum *.go /src/
 WORKDIR /src
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /workspace-attestation .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /tinfoil/bunker . \
+    && ln -s bunker /tinfoil/workspace-unlock
+
+# Copied into another image, this makes it a Bunker; see examples/drop-in.
+FROM scratch AS bunker
+COPY --from=build /tinfoil /tinfoil
+ADD --chmod=0755 --checksum=sha256:c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee \
+    https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 /tinfoil/tini
 
 FROM ${BASE_IMAGE}
 ENV container=docker LANG=en_US.UTF-8
@@ -88,7 +95,7 @@ RUN curl -fsSL --retry 3 "https://github.com/SagerNet/sing-box/releases/download
 
 COPY --chmod=0755 entrypoint.sh /entrypoint
 COPY rootfs/ /
-COPY --from=build /workspace-attestation /usr/local/libexec/workspace-attestation
+COPY --from=build /tinfoil/bunker /usr/local/libexec/workspace-attestation
 ARG SANDBOX_VERSION=dev
 RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     && chmod 0440 /etc/sudoers.d/90-sandbox \
