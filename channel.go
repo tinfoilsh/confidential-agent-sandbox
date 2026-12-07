@@ -75,9 +75,9 @@ func LoadKey(path string) (noise.DHKey, error) {
 	return noise.DHKey{Private: private.Bytes(), Public: private.PublicKey().Bytes()}, nil
 }
 
-// Accept upgrades r and runs an NK handshake bound to prologue. The first message names a key
-// admit accepts, signs the handshake hash with it, and is decoded into hello.
-func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue string, admit func(ssh.PublicKey) bool, hello any) (*Channel, ssh.PublicKey, error) {
+// Accept upgrades r and runs an NK handshake bound to prologue. The first message names a key,
+// signs the handshake hash with it, and is decoded into hello. The caller decides what that key may do.
+func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue string, hello any) (*Channel, ssh.PublicKey, error) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return nil, nil, err
@@ -110,7 +110,7 @@ func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue st
 	}
 	if err != nil || json.Unmarshal(message, &signed) != nil || json.Unmarshal(message, hello) != nil {
 		err = errMalformed
-	} else if signer, _, _, _, err = ssh.ParseAuthorizedKey([]byte(signed.Key)); err != nil || !admit(signer) ||
+	} else if signer, _, _, _, err = ssh.ParseAuthorizedKey([]byte(signed.Key)); err != nil ||
 		signer.Verify(append([]byte(sessionContext), hs.ChannelBinding()...), &ssh.Signature{Format: signer.Type(), Blob: signed.Signature}) != nil {
 		err = errSignature
 	}

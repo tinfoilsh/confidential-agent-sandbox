@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,7 +24,8 @@ const (
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves sessions signed by the measured owner for this instance, and members' shells and its endorsement.
+// ownerServer serves the owner socket. The measured owner may make every call, members listed on the
+// unlocked volume may open shells and read the endorsement, and every other key is refused.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -66,21 +66,28 @@ func respond(value any, err error) Reply {
 
 func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var hello ownerHello
-	c, signer, err := Accept(w, r, s.sessionKey, ownerProtocol, s.admits, &hello)
+	c, signer, err := Accept(w, r, s.sessionKey, ownerProtocol, &hello)
 	if err != nil {
 		return
 	}
-	route := s.memberRoute
-	if authorizedKey(signer) == authorizedKey(s.key) {
-		route = s.route
+	var route func(Call) func(context.Context) (any, error)
+	switch {
+	case authorizedKey(signer) == authorizedKey(s.key):
+		route = s.ownerRoute
+	case s.isMember(r.Context(), signer):
+		route = s.memberRoute
+	default:
+		c.Conn.Close(websocket.StatusPolicyViolation, errSignature.Error())
+		return
 	}
 	switch hello.Open {
 	case "rpc":
 		c.ServeRPC(r.Context(), maxOwnerBytes, func(ctx context.Context, call Call) Reply {
-			if effect := route(call); effect != nil {
-				return respond(effect(ctx))
+			effect := route(call)
+			if effect == nil {
+				return respond(nil, errMalformed)
 			}
-			return respond(nil, errMalformed)
+			return respond(effect(ctx))
 		})
 	case "shell":
 		s.shells.serve(r.Context(), c, hello.Cols, hello.Rows)
@@ -89,28 +96,25 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// admits the measured owner and, as sshd does, the members listed on the unlocked volume.
-func (s *ownerServer) admits(key ssh.PublicKey) bool {
-	if authorizedKey(key) == authorizedKey(s.key) {
-		return true
-	}
-	members, err := os.ReadFile(s.workspace.memberKeys)
-	return err == nil && slices.Contains(strings.FieldsFunc(string(members), func(r rune) bool { return r == '\n' }), authorizedKey(key))
+// isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
+func (s *ownerServer) isMember(ctx context.Context, key ssh.PublicKey) bool {
+	members, err := s.workspace.members(ctx, "", "", "")
+	return err == nil && slices.Contains(members, authorizedKey(key))
 }
 
-// serveLocal answers root's calls on the owner socket with the session's routes.
+// serveLocal answers root's calls on the owner socket with the owner's routes.
 func (s *ownerServer) serveLocal(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxOwnerBytes))
 	reply := respond(nil, errMalformed)
-	if effect := s.route(Call{Method: r.Method, Path: r.URL.Path, Body: body}); err == nil && effect != nil {
+	if effect := s.ownerRoute(Call{Method: r.Method, Path: r.URL.Path, Body: body}); err == nil && effect != nil {
 		reply = respond(effect(r.Context()))
 	}
 	w.WriteHeader(reply.Status)
 	w.Write(reply.Body)
 }
 
-// route binds a call to its effect.
-func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
+// ownerRoute binds an owner call to its effect.
+func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 	if (call.Method == http.MethodGet) != (len(call.Body) == 0) {
 		return nil
 	}
