@@ -25,7 +25,7 @@ const (
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves sessions signed by the measured owner for this instance, and members' shells and share.
+// ownerServer serves sessions signed by the measured owner for this instance, and members' shells and its endorsement.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -75,7 +75,7 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		owner := authorizedKey(signer) == authorizedKey(s.key)
 		c.ServeRPC(r.Context(), maxOwnerBytes, func(ctx context.Context, call Call) Reply {
 			effect := s.route(call)
-			if effect == nil || !owner && call.Method+" "+call.Path != "GET /share" {
+			if effect == nil || !owner && call.Method+" "+call.Path != "GET /endorsement" {
 				return respond(nil, errMalformed)
 			}
 			return respond(effect(ctx))
@@ -123,15 +123,17 @@ func (s *ownerServer) route(call Call) func(context.Context) (any, error) {
 		if json.Unmarshal(call.Body, &in) == nil {
 			return func(ctx context.Context) (any, error) { return s.workspace.open(context.WithoutCancel(ctx), in) }
 		}
-	case "GET /share":
-		return func(context.Context) (any, error) { return s.workspace.share() }
+	case "GET /endorsement":
+		return func(context.Context) (any, error) { return s.workspace.endorsed() }
 	case "GET /members":
 		return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, "", "", "") }
 	case "POST /members/add", "POST /members/remove":
 		var in memberInput
 		if json.Unmarshal(call.Body, &in) == nil {
 			change := strings.TrimPrefix(call.Path, "/members/")
-			return func(ctx context.Context) (any, error) { return s.workspace.members(ctx, change, in.Key, in.Share) }
+			return func(ctx context.Context) (any, error) {
+				return s.workspace.members(ctx, change, in.Key, in.Endorsement)
+			}
 		}
 	}
 	return nil

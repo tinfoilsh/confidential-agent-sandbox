@@ -121,7 +121,7 @@ func ownerAPI() (*ownerServer, error) {
 	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
 	owner := &ownerServer{key: key, sessionKey: sessionKey, instance: instance,
 		workspace: &workspace{instance: instance, perimeter: "/run/perimeter", uid: uid, gid: gid, unlock: "/usr/local/bin/workspace-unlock",
-			memberKeys: "/mnt/disk/member_keys", memberShare: "/mnt/disk/member_share",
+			memberKeys: "/mnt/disk/member_keys", endorsement: "/mnt/disk/endorsement",
 			network: func(ctx context.Context) error {
 				if !systemd() {
 					return nil
