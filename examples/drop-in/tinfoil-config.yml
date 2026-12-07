@@ -27,7 +27,10 @@ containers:
     attestation: true
     networks: [dev]
     keys: [host-ssh, owner-session]
-    persistent_volumes: [workspace:/workspace]
+    persistent_volumes: [workspace:/mnt/disk]
+    # Without a Perimeter, the CLI reaches sshd here.
+    ports:
+      - '22:22'
     env:
       - SANDBOX_OWNER_PUBLIC_KEY: ""
       - SANDBOX_INSTANCE_ID: ""

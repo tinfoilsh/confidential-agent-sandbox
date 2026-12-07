@@ -28,8 +28,10 @@ const (
 	sandboxUser    = "sandbox"
 	systemdMarker  = "/run/systemd/system"
 	ownerSocket    = "/run/workspace/owner.sock"
-	// imageDisk is where the full image mounts its workspace volume.
-	imageDisk       = "/mnt/disk"
+	// workspaceDisk is where a Bunker mounts its workspace volume.
+	workspaceDisk   = "/mnt/disk"
+	memberKeysPath  = workspaceDisk + "/member_keys"
+	endorsementPath = workspaceDisk + "/endorsement"
 	unlockPath      = "/usr/local/bin/workspace-unlock"
 	ownerKeysPath   = "/run/workspace/authorized_keys"
 	bootstrapConfig = "/run/workspace/perimeter-bootstrap.conf"
@@ -41,7 +43,7 @@ type listeners struct{ public, route, socket string }
 
 var imageListeners = listeners{public: ":8080", route: "127.0.0.1:8443", socket: ownerSocket}
 
-// helpers are the full image's commands this binary also answers as, by name.
+// helpers are the commands this binary also answers as, by name.
 var helpers = map[string]func(args []string) error{
 	"workspace-unlock": unlockMain,
 	"workspace-keys":   keysMain,
@@ -146,8 +148,8 @@ func ownerAPI() (*ownerServer, error) {
 		return nil, err
 	}
 	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
-	return measuredOwner(&workspace{perimeter: "/run/perimeter", uid: uid, gid: gid, mount: imageDisk,
-		memberKeys: "/mnt/disk/member_keys", endorsement: "/mnt/disk/endorsement",
+	return measuredOwner(&workspace{perimeter: "/run/perimeter", uid: uid, gid: gid, mount: workspaceDisk,
+		memberKeys: memberKeysPath, endorsement: endorsementPath,
 		network: func(ctx context.Context) error {
 			if !systemd() {
 				return nil
@@ -215,7 +217,7 @@ func unlockMain(args []string) error {
 		return syscall.Exec("/usr/bin/sudo", append([]string{"sudo", "-n", "--", unlockPath}, args...), os.Environ())
 	}
 	if status {
-		fmt.Println(volumeState(imageDisk))
+		fmt.Println(volumeState(workspaceDisk))
 		return nil
 	}
 	key, err := io.ReadAll(os.Stdin)
@@ -223,5 +225,5 @@ func unlockMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	return unlockVolume(context.Background(), imageDisk, key, initialize)
+	return unlockVolume(context.Background(), workspaceDisk, key, initialize)
 }

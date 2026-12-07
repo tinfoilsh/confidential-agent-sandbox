@@ -27,8 +27,6 @@ import (
 )
 
 const (
-	// dropInDisk is where a drop-in Bunker mounts its workspace volume.
-	dropInDisk   = "/workspace"
 	dropInState  = "/run/bunker"
 	dropInBundle = dropInState + "/ca-certificates.crt"
 
@@ -42,7 +40,12 @@ const (
 	maxListingBytes  = 16 << 20
 	// publishedRoute is where the Perimeter reaches the owner endpoint, as in perimeter-reverse.conf.
 	publishedRoute = "127.0.0.1:443"
-	egressProxy    = "127.0.0.1:13128"
+	// sshRoute is where the image's sshd answers and the Perimeter reaches it.
+	sshRoute    = "127.0.0.1:22"
+	sshdPath    = "/usr/sbin/sshd"
+	egressProxy = "127.0.0.1:13128"
+	// sshdRuntime is Debian's privilege separation directory, which the tmpfs on /run hides.
+	sshdRuntime = "/run/sshd"
 
 	connectTimeout    = 10 * time.Second
 	headerTimeout     = 10 * time.Second
@@ -51,7 +54,9 @@ const (
 )
 
 var (
-	dropInListeners = listeners{public: ":18080", route: "127.0.0.1:18443"}
+	dropInListeners = listeners{public: ":18080", route: "127.0.0.1:18443", socket: ownerSocket}
+	// published maps each route the Perimeter reaches to where this container serves it.
+	published = map[string]string{publishedRoute: dropInListeners.route, sshRoute: sshRoute}
 	// The CA bundles of common distributions; the first found is extended with the Perimeter's CA.
 	systemBundles    = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}
 	caVariables      = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"}
@@ -59,9 +64,9 @@ var (
 	forwardedSignals = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2}
 )
 
-// dropIn makes this container a Bunker around command. It serves the owner and publishes
-// that route through the Perimeter, then starts command once the owner unlocks the workspace,
-// with the Perimeter as its way out.
+// dropIn makes this container a Bunker around command. It serves the owner, runs the image's
+// sshd as the full image does, and publishes both through the Perimeter, then starts command
+// once the owner unlocks the workspace, with the Perimeter as its way out.
 func dropIn(command []string) error {
 	if len(command) == 0 {
 		return errors.New("usage: bunker -- COMMAND [ARG...]")
@@ -70,8 +75,8 @@ func dropIn(command []string) error {
 	out := newEgress()
 	env := os.Environ()
 	started := make(chan struct{})
-	w := &workspace{perimeter: dropInState, uid: os.Getuid(), gid: os.Getgid(), mount: dropInDisk,
-		memberKeys: dropInDisk + "/.bunker-members", endorsement: dropInDisk + "/.bunker-endorsement",
+	w := &workspace{perimeter: dropInState, uid: os.Getuid(), gid: os.Getgid(), mount: workspaceDisk,
+		memberKeys: memberKeysPath, endorsement: endorsementPath,
 		network: func(context.Context) error { out.restart(); return nil }}
 	owner, err := measuredOwner(w, &shells{
 		command: func() *exec.Cmd { return loginShell(env) },
@@ -86,15 +91,31 @@ func dropIn(command []string) error {
 	if err != nil {
 		return err
 	}
-	served := make(chan error, 1)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(ownerKeysPath), 0o711), os.MkdirAll(sshdRuntime, 0o755)); err != nil {
+		return err
+	}
+	if err := os.WriteFile(ownerKeysPath, []byte(authorizedKey(owner.key)+"\n"), 0o644); err != nil {
+		return err
+	}
+	sshd := exec.Command(sshdPath, "-D", "-e", "-o", "HostKey="+hostKeyPath, "-o", "AllowUsers="+sandboxUser,
+		"-o", "AuthorizedKeysFile="+ownerKeysPath+" "+memberKeysPath, "-o", "AuthenticationMethods=publickey")
+	if perimeter {
+		sshd.Args = append(sshd.Args, "-o", "SetEnv="+strings.Join(egressEnv(), " "))
+	}
+	sshd.Stderr = os.Stderr
+	if err := sshd.Start(); err != nil {
+		return err
+	}
+	served := make(chan error, 2)
 	go func() { served <- serve(context.Background(), owner, dropInListeners) }()
+	go func() { sshd.Wait(); served <- errors.New("sshd exited") }()
 	if perimeter {
 		go publish(owner.instance)
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, forwardedSignals...)
 	ticker := time.NewTicker(unlockPoll)
-	for !mounted(dropInDisk) {
+	for !mounted(workspaceDisk) {
 		select {
 		case <-ticker.C:
 		case <-signals:
@@ -199,17 +220,26 @@ func publishOnce(instance string) error {
 		return err
 	}
 	defer client.Close()
-	listener, err := client.Listen("tcp", publishedRoute)
-	if err != nil {
-		return err
+	failed := make(chan error, len(published))
+	for route, target := range published {
+		listener, err := client.Listen("tcp", route)
+		if err != nil {
+			return err
+		}
+		go func() { failed <- forward(listener, target) }()
 	}
+	return <-failed
+}
+
+// forward serves each connection the Perimeter opens on listener from target.
+func forward(listener net.Listener, target string) error {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			return err
 		}
 		go func() {
-			local, err := net.DialTimeout("tcp", dropInListeners.route, connectTimeout)
+			local, err := net.DialTimeout("tcp", target, connectTimeout)
 			if err != nil {
 				conn.Close()
 				return
