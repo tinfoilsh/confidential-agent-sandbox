@@ -9,8 +9,7 @@ ARG BASE_IMAGE=docker.io/library/ubuntu:24.04@sha256:224a1869083a311ef3f13648a15
 FROM golang:1.26-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS build
 COPY go.mod go.sum *.go /src/
 WORKDIR /src
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /tinfoil/bunker . \
-    && ln -s bunker /tinfoil/workspace-unlock
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /tinfoil/bunker .
 
 # Copied into another image, this makes it a Bunker; see examples/drop-in.
 FROM scratch AS bunker
@@ -103,7 +102,10 @@ RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     && mkdir /etc/ssl/certs/java && /etc/ca-certificates/update.d/java-fresh \
     # tinfoil-models.service fills these as sandbox, without sudo.
     && chown -R sandbox:sandbox /etc/opencode /etc/crush /etc/qwen-code /usr/local/share/tinfoil \
-    && chmod 0755 /usr/local/libexec/workspace-keys /usr/local/bin/workspace-unlock /usr/local/bin/perimeter /usr/local/libexec/seed-agent-skills /usr/local/libexec/seed-agent-config \
+    && chmod 0755 /usr/local/bin/perimeter /usr/local/libexec/seed-agent-skills /usr/local/libexec/seed-agent-config \
+    # The service binary also answers as these helpers, by name.
+    && ln -s ../libexec/workspace-attestation /usr/local/bin/workspace-unlock \
+    && ln -s workspace-attestation /usr/local/libexec/workspace-keys \
     && for script in /entrypoint /healthcheck.sh /usr/local/libexec/seed-agent-skills /etc/profile.d/zz-perimeter.sh /etc/profile.d/zz-nix-profile.sh; do \
          bash -n "$script" || exit 1; \
        done \

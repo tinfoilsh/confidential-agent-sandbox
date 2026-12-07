@@ -32,11 +32,7 @@ const (
 	dropInState  = "/run/bunker"
 	dropInBundle = dropInState + "/ca-certificates.crt"
 
-	unlockCommand  = "workspace-unlock"
-	volumeControl  = "/run/tinfoil/volumes/workspace/control.sock"
-	volumeFormat   = 0x02
-	maxVolumeReply = 256
-	unlockPoll     = 200 * time.Millisecond
+	unlockPoll = 200 * time.Millisecond
 
 	hostKeyPath      = "/run/tinfoil/keys/host-ssh/private_key.pem"
 	perimeterAddress = "10.254.0.1:22"
@@ -70,16 +66,11 @@ func dropIn(command []string) error {
 	if len(command) == 0 {
 		return errors.New("usage: bunker -- COMMAND [ARG...]")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	perimeter := os.Getenv("NO_MONITOR") != "1"
 	out := newEgress()
 	env := os.Environ()
 	started := make(chan struct{})
-	w := &workspace{perimeter: dropInState, uid: os.Getuid(), gid: os.Getgid(),
-		unlock:     filepath.Join(filepath.Dir(self), unlockCommand),
+	w := &workspace{perimeter: dropInState, uid: os.Getuid(), gid: os.Getgid(), mount: dropInDisk,
 		memberKeys: dropInDisk + "/.bunker-members", endorsement: dropInDisk + "/.bunker-endorsement",
 		network: func(context.Context) error { out.restart(); return nil }}
 	owner, err := measuredOwner(w, &shells{
@@ -180,79 +171,6 @@ func loginShell(env []string) *exec.Cmd {
 		}
 	}
 	return &exec.Cmd{Path: shell, Args: []string{"-" + filepath.Base(shell)}, Dir: home, Env: append(slices.Clip(env), "SHELL="+shell)}
-}
-
-// unlockMain is workspace-unlock: it sends the key on stdin to the CVM's volume worker,
-// initializing a blank volume when asked, or with --status reports whether it is unlocked.
-func unlockMain(args []string) error {
-	switch {
-	case slices.Equal(args, []string{"--status"}):
-		if mounted(dropInDisk) {
-			fmt.Println("unlocked")
-		} else {
-			fmt.Println("locked")
-		}
-		return nil
-	case len(args) > 0 && !slices.Equal(args, []string{"--initialize"}):
-		return errors.New("usage: workspace-unlock [--initialize | --status] < key")
-	}
-	key, err := io.ReadAll(os.Stdin)
-	defer clear(key)
-	if err != nil {
-		return err
-	}
-	operation := byte('u')
-	if len(args) > 0 {
-		operation = 'i'
-	}
-	// The worker formats only a blank volume; it rejects initializing any other.
-	status, err := askVolume(operation, key)
-	if err == nil && operation == 'i' && status == "rejected" {
-		status, err = askVolume('u', key)
-	}
-	// A previous request may have opened the disk before its reply was lost.
-	if (err != nil || status == "") && mounted(dropInDisk) {
-		return nil
-	}
-	if err == nil && status != "ok" {
-		err = fmt.Errorf("volume worker answered %q", status)
-	}
-	return err
-}
-
-func askVolume(operation byte, key []byte) (string, error) {
-	conn, err := net.DialTimeout("unixpacket", volumeControl, connectTimeout)
-	if err != nil {
-		return "", err
-	}
-	defer conn.Close()
-	if _, err := conn.Write(append([]byte{volumeFormat, operation}, key...)); err != nil {
-		return "", err
-	}
-	// Formatting can take minutes.
-	reply := make([]byte, maxVolumeReply)
-	n, err := conn.Read(reply)
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	return string(reply[:n]), err
-}
-
-// mounted reports whether disk is the unlocked volume, which the worker mounts as writable ext4.
-func mounted(disk string) bool {
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return false
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		mount, source, _ := strings.Cut(line, " - ")
-		fields, filesystem := strings.Fields(mount), strings.Fields(source)
-		if len(fields) >= 6 && len(filesystem) > 0 && fields[4] == disk && filesystem[0] == "ext4" &&
-			slices.Contains(strings.Split(fields[5], ","), "rw") {
-			return true
-		}
-	}
-	return false
 }
 
 // publish keeps the owner's route open through the Perimeter, which names it by this boot's
