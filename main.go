@@ -1,5 +1,5 @@
 // Command workspace-attestation serves health, public attestation documents and the
-// measured owner's sessions. As "bunker -- COMMAND" it makes another image a Bunker.
+// measured owner's sessions.
 package main
 
 import (
@@ -30,36 +30,29 @@ const (
 	ownerSocket    = "/run/workspace/owner.sock"
 	// workspaceDisk is where a Bunker mounts its workspace volume.
 	workspaceDisk   = "/mnt/disk"
-	memberKeysPath  = workspaceDisk + "/member_keys"
-	endorsementPath = workspaceDisk + "/endorsement"
 	unlockPath      = "/usr/local/bin/workspace-unlock"
 	ownerKeysPath   = "/run/workspace/authorized_keys"
 	bootstrapConfig = "/run/workspace/perimeter-bootstrap.conf"
+	publisherUser   = "sandbox-v2:"
+	// perimeterState holds the enrolled Perimeter identity and Perimeter pin.
+	perimeterState = "/run/perimeter"
 )
-
-// listeners are where the service answers: public through the shim, route through the
-// Perimeter, and socket, when set, for root's local owner calls.
-type listeners struct{ public, route, socket string }
-
-var imageListeners = listeners{public: ":8080", route: "127.0.0.1:8443", socket: ownerSocket}
 
 // helpers are the commands this binary also answers as, by name.
 var helpers = map[string]func(args []string) error{
-	"workspace-unlock": unlockMain,
-	"workspace-keys":   keysMain,
+	"workspace-unlock":  unlockMain,
+	"workspace-keys":    keysMain,
+	"perimeter-network": networkMain,
 }
 
 func main() {
 	var err error
 	name := filepath.Base(os.Args[0])
-	switch helper := helpers[name]; {
-	case helper != nil:
+	if helper := helpers[name]; helper != nil {
 		log.SetFlags(0)
 		log.SetPrefix(name + ": ")
 		err = helper(os.Args[1:])
-	case len(os.Args) > 1 && os.Args[1] == "--":
-		err = dropIn(os.Args[2:])
-	default:
+	} else {
 		err = run()
 	}
 	if err != nil {
@@ -71,24 +64,19 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	local := attestationClient("/tinfoil/attestation.sock")
+	defer local.CloseIdleConnections()
 	owner, err := ownerAPI()
 	if err != nil {
 		return err
 	}
-	return serve(ctx, owner, imageListeners)
-}
-
-// serve answers health, attestation and, when measured, the owner's sessions until ctx ends.
-func serve(ctx context.Context, owner *ownerServer, at listeners) error {
-	local := attestationClient("/tinfoil/attestation.sock")
-	defer local.CloseIdleConnections()
 	routeServer := &http.Server{
-		Addr: at.route, Handler: routeHandler(local, owner),
+		Addr: "127.0.0.1:8443", Handler: routeHandler(local, owner),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	defer routeServer.Close()
 	server := &http.Server{
-		Addr:              at.public,
+		Addr:              ":8080",
 		Handler:           healthHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -99,15 +87,15 @@ func serve(ctx context.Context, owner *ownerServer, at listeners) error {
 	socketServer := &http.Server{ReadHeaderTimeout: 10 * time.Second}
 	defer socketServer.Close()
 	served := make(chan error, 3)
-	if owner != nil && at.socket != "" {
+	if owner != nil {
 		socketServer.Handler = http.HandlerFunc(owner.serveLocal)
-		os.Remove(at.socket)
-		socket, err := net.Listen("unix", at.socket)
+		os.Remove(ownerSocket)
+		socket, err := net.Listen("unix", ownerSocket)
 		if err != nil {
 			return err
 		}
 		// Owners reach this socket through SSH's forwarding, as the sandbox user.
-		if err := errors.Join(os.Chown(at.socket, -1, owner.workspace.gid), os.Chmod(at.socket, 0o660)); err != nil {
+		if err := errors.Join(os.Chown(ownerSocket, -1, owner.workspace.gid), os.Chmod(ownerSocket, 0o660)); err != nil {
 			return err
 		}
 		// The pre-unlock daemon can close after systemd's has replaced the socket.
@@ -142,42 +130,6 @@ func ownerAPI() (*ownerServer, error) {
 		log.Print("no SANDBOX_OWNER_PUBLIC_KEY is measured; the owner API is disabled")
 		return nil, nil
 	}
-	uid, gid, err := sandboxAccount()
-	if err != nil {
-		return nil, err
-	}
-	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
-	return measuredOwner(&workspace{perimeter: "/run/perimeter", uid: uid, gid: gid, mount: workspaceDisk,
-		memberKeys: memberKeysPath, endorsement: endorsementPath,
-		network: func(ctx context.Context) error {
-			if !systemd() {
-				return nil
-			}
-			return exec.CommandContext(ctx, "systemctl", "restart", "perimeter-network.service").Run()
-		}},
-		&shells{
-			command: func() *exec.Cmd { return exec.Command("/usr/sbin/runuser", "-l", sandboxUser) },
-			ready: func() error {
-				if !systemd() {
-					return errWorkspaceLocked
-				}
-				return nil
-			}})
-}
-
-// sandboxAccount is the user owners and members log in as.
-func sandboxAccount() (uid, gid int, err error) {
-	account, err := user.Lookup(sandboxUser)
-	if err != nil {
-		return 0, 0, err
-	}
-	uid, uidErr := strconv.Atoi(account.Uid)
-	gid, gidErr := strconv.Atoi(account.Gid)
-	return uid, gid, errors.Join(uidErr, gidErr)
-}
-
-// measuredOwner serves the owner key and instance the launch measured, over w and sh.
-func measuredOwner(w *workspace, sh *shells) (*ownerServer, error) {
 	key, instance, err := measured()
 	if err != nil {
 		return nil, err
@@ -186,8 +138,34 @@ func measuredOwner(w *workspace, sh *shells) (*ownerServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	w.instance = instance
-	return &ownerServer{key: key, sessionKey: sessionKey, instance: instance, workspace: w, shells: sh}, nil
+	account, err := user.Lookup(sandboxUser)
+	if err != nil {
+		return nil, err
+	}
+	uid, uidErr := strconv.Atoi(account.Uid)
+	gid, gidErr := strconv.Atoi(account.Gid)
+	if err := errors.Join(uidErr, gidErr); err != nil {
+		return nil, err
+	}
+	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
+	owner := &ownerServer{key: key, sessionKey: sessionKey, instance: instance,
+		workspace: &workspace{instance: instance, perimeter: perimeterState, uid: uid, gid: gid, mount: workspaceDisk,
+			memberKeys: "/mnt/disk/member_keys", endorsement: "/mnt/disk/endorsement",
+			network: func(ctx context.Context) error {
+				if !systemd() {
+					return nil
+				}
+				return exec.CommandContext(ctx, "systemctl", "restart", "perimeter-network.service").Run()
+			}},
+		shells: &shells{
+			command: func() *exec.Cmd { return exec.Command("/usr/sbin/runuser", "-l", sandboxUser) },
+			ready: func() error {
+				if !systemd() {
+					return errWorkspaceLocked
+				}
+				return nil
+			}}}
+	return owner, nil
 }
 
 // measured is the owner key and instance the launch measured.

@@ -17,9 +17,9 @@ dashboard. The CLI and the terminal verify its attestation, and it opens in
 the browser at `https://terminal.tinfoil.sh/bunker/<id>`. It has no Tinfoil
 model providers; those need a Perimeter.
 
-To make another image a Bunker, copy in the drop-in image and start its command
-through it, as in `examples/drop-in`, which also sets up the OpenSSH server and
-`sandbox` user the CLI logs in with.
+To make another image with systemd a Bunker, copy in the drop-in image and use its
+entrypoint, as in `examples/drop-in`, which also sets up the OpenSSH server and
+`sandbox` user the CLI logs in with. The image's own services run as systemd units.
 
 SSH logins show a short Tinfoil welcome in place of Ubuntu's default MOTD.
 The release build stamps its version into the banner; local builds show `dev`
