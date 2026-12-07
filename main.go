@@ -106,6 +106,10 @@ func serve(ctx context.Context, owner *ownerServer, at listeners) error {
 		if err != nil {
 			return err
 		}
+		// Owners reach this socket through SSH's forwarding, as the sandbox user.
+		if err := errors.Join(os.Chown(at.socket, -1, owner.workspace.gid), os.Chmod(at.socket, 0o660)); err != nil {
+			return err
+		}
 		// The pre-unlock daemon can close after systemd's has replaced the socket.
 		socket.(*net.UnixListener).SetUnlinkOnClose(false)
 		go func() { served <- socketServer.Serve(socket) }()
@@ -138,13 +142,8 @@ func ownerAPI() (*ownerServer, error) {
 		log.Print("no SANDBOX_OWNER_PUBLIC_KEY is measured; the owner API is disabled")
 		return nil, nil
 	}
-	account, err := user.Lookup(sandboxUser)
+	uid, gid, err := sandboxAccount()
 	if err != nil {
-		return nil, err
-	}
-	uid, uidErr := strconv.Atoi(account.Uid)
-	gid, gidErr := strconv.Atoi(account.Gid)
-	if err := errors.Join(uidErr, gidErr); err != nil {
 		return nil, err
 	}
 	systemd := func() bool { _, err := os.Stat(systemdMarker); return err == nil }
@@ -164,6 +163,17 @@ func ownerAPI() (*ownerServer, error) {
 				}
 				return nil
 			}})
+}
+
+// sandboxAccount is the user owners and members log in as.
+func sandboxAccount() (uid, gid int, err error) {
+	account, err := user.Lookup(sandboxUser)
+	if err != nil {
+		return 0, 0, err
+	}
+	uid, uidErr := strconv.Atoi(account.Uid)
+	gid, gidErr := strconv.Atoi(account.Gid)
+	return uid, gid, errors.Join(uidErr, gidErr)
 }
 
 // measuredOwner serves the owner key and instance the launch measured, over w and sh.

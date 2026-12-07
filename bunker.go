@@ -75,7 +75,11 @@ func dropIn(command []string) error {
 	out := newEgress()
 	env := os.Environ()
 	started := make(chan struct{})
-	w := &workspace{perimeter: dropInState, uid: os.Getuid(), gid: os.Getgid(), mount: workspaceDisk,
+	uid, gid, err := sandboxAccount()
+	if err != nil {
+		return err
+	}
+	w := &workspace{perimeter: dropInState, uid: uid, gid: gid, mount: workspaceDisk,
 		memberKeys: memberKeysPath, endorsement: endorsementPath,
 		network: func(context.Context) error { out.restart(); return nil }}
 	owner, err := measuredOwner(w, &shells{
