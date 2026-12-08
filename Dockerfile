@@ -83,6 +83,7 @@ RUN yes | DEBIAN_FRONTEND=noninteractive unminimize \
       > /etc/profile.d/nix.sh \
     # perimeter shell supplies its own shell startup and identity prompt.
     && printf '%s\n' '[ -n "${MONITOR_CLIENT_PROFILE:-}" ] || . /etc/profile.d/nix.sh' >> /etc/bash.bashrc \
+    && sed -i '/^# sudo hint$/,/^fi$/d' /etc/bash.bashrc \
     && rm -f /etc/ssh/ssh_host_* \
     # PAM displays our static /etc/motd instead of Ubuntu's generated welcome.
     && rm -f /etc/update-motd.d/* /run/motd.dynamic /etc/legal \
