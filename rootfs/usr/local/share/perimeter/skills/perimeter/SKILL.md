@@ -44,8 +44,7 @@ The Perimeter adds the real credential upstream; never send a password.
 variables its tools read, such as `GH_TOKEN` or `ANTHROPIC_API_KEY`. A variable shared by several connections
 is exported as `MONITOR_CREDENTIAL_<CONNECTION>_<VARIABLE>`. Pass placeholders
 where a tool expects its credential; a request without one reaches the service
-unauthenticated. Never replace one with a real value. A GitHub remote written
-for SSH, such as `git@github.com:OWNER/REPO`, is fetched over HTTPS. Select connections
+unauthenticated. Never replace one with a real value. Select connections
 with `--connection NAME` when a host is ambiguous. In a bunker, traffic is
 routed without the CLI, and a login shell exports the same placeholders
 and Git setup, so plain `gh`, `git` and `curl`
