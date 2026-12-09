@@ -8,6 +8,7 @@ StartLimitIntervalSec=0
 ExecStart=/usr/bin/ssh -NT -F /etc/ssh/ssh_config.d/perimeter.conf -l sandbox-v2:${SANDBOX_INSTANCE_ID} -R 127.0.0.1:1080 -o PermitRemoteOpen=127.0.0.2:* -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 perimeter
 PassEnvironment=SANDBOX_INSTANCE_ID
 Restart=always
+OOMScoreAdjust=-900
 RestartSec=2s
 TimeoutStopSec=10s
 

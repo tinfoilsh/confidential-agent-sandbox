@@ -54,7 +54,7 @@ RUN yes | DEBIAN_FRONTEND=noninteractive unminimize \
       rsync htop tmux openssh-server iproute2 procps nftables \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd \
       sudo man-db manpages bash-completion locales dnsutils iputils-ping \
-      cron logrotate util-linux \
+      cron logrotate util-linux earlyoom \
     && locale-gen en_US.UTF-8 \
     && usermod -l sandbox -d /home/sandbox -m ubuntu && groupmod -n sandbox ubuntu \
     && groupadd -f docker \
@@ -120,7 +120,7 @@ RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     && /usr/local/bin/perimeter policy propose --help > /dev/null
 
 RUN systemctl disable ssh.socket \
-    && systemctl enable ssh.service docker.service cron.service tinfoil-models.timer \
+    && systemctl enable ssh.service docker.service cron.service earlyoom.service tinfoil-models.timer \
     # The units resolve once the entrypoint links the pack's profile, so systemctl cannot enable them here.
     && ln -s /nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.service \
          /nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket /etc/systemd/system/ \
