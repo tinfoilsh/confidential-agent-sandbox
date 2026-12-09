@@ -92,6 +92,23 @@ endpoint or propose a connection that covers it, such as `custom_api`.
 4. `perimeter policy status ID` reports `pending`, `approved`, `denied` or
    `outdated`. Propose again if the ID is gone after a Perimeter restart.
 
+For a task that needs more than your standing access, propose rules instead.
+Each rule allows you one action of a connection and every action beneath it,
+for a number of minutes that start when the owner approves:
+
+```sh
+perimeter policy propose --rules rules.json --minutes 30 --reason "Roll out the controlplane"
+```
+
+```json
+[{"connection": "github", "action": "repos.contents.push", "parameters": {"owner": "acme", "repo": "controlplane"}},
+ {"connection": "registry", "action": "repositories.publish", "operation": "manifest.put", "uses": 1}]
+```
+
+`parameters` limits a rule to requests that carry those values, `operation` to
+one operation of the action, and `uses` to that many requests. Ask for the
+narrowest rules the task needs.
+
 A bunker may change only its own access and shared connection setup; a trusted
 device may also change `default_access`. Credentials, MCP tool approvals, keys
 and global policy belong to the owner.
