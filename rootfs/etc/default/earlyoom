@@ -1,3 +1,3 @@
-# Stop the biggest build before memory and swap run out, never the tunnels, sshd or the session bus.
+# Stop the biggest build before memory runs out, never the tunnels, sshd or the session bus.
 # systemd splits these on spaces and keeps quotes, so the patterns have neither.
 EARLYOOM_ARGS="-r 0 --avoid ^(sshd|ssh|sing-box|perimeter-netwo|workspace-attes|systemd|systemd-.*|dbus-daemon|tmux.*)$ --prefer ^(cc1|cc1plus|compile|link|ld|go|gopls|node|bun|rustc|java|clang)$"

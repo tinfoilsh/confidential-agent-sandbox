@@ -9,16 +9,6 @@ ln -sfn /tinfoil/models/nix/nix/var/nix/profiles/default /nix/var/nix/profiles/d
 [[ -s $disk/machine-id ]] || systemd-id128 new > "$disk/machine-id"
 [[ -d $disk/home ]] || cp -a /home "$disk/home"
 [[ -d $disk/workspace ]] || install -d -o sandbox -g sandbox "$disk/workspace"
-# Overload pages out to the encrypted disk instead of thrashing until the OOM killer picks off sessions.
-swap=$disk/swapfile
-if [[ ! -f $swap ]]; then
-    size=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
-    (( size <= 8192 )) || size=8192
-    if (( $(df --output=avail -m "$disk" | tail -n 1) > 4 * size )); then
-        install -m 0600 /dev/null "$swap" && fallocate -l "${size}M" "$swap" && mkswap -q "$swap" || rm -f "$swap"
-    fi
-fi
-[[ ! -f $swap ]] || swapon "$swap" || echo "swap: could not enable $swap" >&2
 # Keyed by the image's package set, so a rebuilt image starts from a clean layer.
 overlay=$disk/overlay/$(sha256sum /var/lib/dpkg/status | cut -c1-16)
 mount --make-rprivate /
