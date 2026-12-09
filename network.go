@@ -68,6 +68,7 @@ func networkMain([]string) error {
 			time.Sleep(retryDelay)
 		}
 	}()
+	go refreshSSHAliases()
 	singBox := exec.Command(singBoxPath, "run", "-c", singBoxConfig)
 	singBox.Stdout, singBox.Stderr = os.Stderr, os.Stderr
 	return fmt.Errorf("sing-box stopped: %v", singBox.Run())
