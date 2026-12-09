@@ -482,7 +482,7 @@ class Session:
             # URL-specific Git configuration outranks generic http settings.
             for key, value in (("proxy", proxy), ("sslCAInfo", str(bundle)), ("sslVerify", "true"), ("extraHeader", "")):
                 git_settings.append((f"http.{origin}.{key}", value))
-        add_git_config(env, git_settings)
+        add_git_config(env, git_settings + ssh_rewrites(git_slots))
         return env
 
 
@@ -548,6 +548,13 @@ def github_slots(connections):
             if s.get("basic") == "password" and s["origin"] == "https://github.com" and s["value"] in c["placeholders"]]
 
 
+def ssh_rewrites(slots):
+    """Git reaches a slot's host over HTTPS, where the Perimeter adds its credential, even for a remote written for SSH."""
+    return [(f"url.{origin}/.insteadOf", remote)
+            for origin in sorted({s["origin"] for s in slots})
+            for remote in (f"git@{urlsplit(origin).hostname}:", f"ssh://git@{urlsplit(origin).hostname}/")]
+
+
 def add_git_config(env, settings):
     try:
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
@@ -567,9 +574,10 @@ def env_command(client):
     placeholders = credential_environment(connections)
     env = {"GIT_CONFIG_COUNT": os.environ.get("GIT_CONFIG_COUNT", "0"), **placeholders}
     # Transparent routing and the system CA cover the rest; Git only needs its credential helper.
-    helper = GIT_HELPER.replace("SLOTS = []", "SLOTS = " + repr(github_slots(connections)))
+    git_slots = github_slots(connections)
+    helper = GIT_HELPER.replace("SLOTS = []", "SLOTS = " + repr(git_slots))
     add_git_config(env, [("credential.helper", ""), ("credential.helper", "!" + shlex.quote(sys.executable) + " -c " + shlex.quote(helper)),
-                         ("credential.useHttpPath", "true")])
+                         ("credential.useHttpPath", "true")] + ssh_rewrites(git_slots))
     print("\n".join(f"export {key}={shlex.quote(value)}" for key, value in env.items()))
     return 0
 
