@@ -4,10 +4,11 @@
 
 Welcome to your bunker!
 
-Start coding:    claude, opencode, codex, and more
-Tinfoil models:  in opencode, type /models and pick a Tinfoil model
-Approve access:  Open in browser at dash.tinfoil.sh, or on your computer run
-                 tinfoil perimeter open <perimeter-name>
-
-Need another tool? Try nix run nixpkgs#hello or nix shell nixpkgs#jq.
+Agents      claude, codex, opencode and more are ready to run.
+            opencode uses Tinfoil models; pick one with /models.
+Perimeter   Every connection and credential goes through your Perimeter.
+            See what this bunker can use:  perimeter connections
+            Approve requests and grant access at https://terminal.tinfoil.sh
+            or on your computer:           tinfoil perimeter open <perimeter>
+Tools       Add a package for one shell:   nix shell nixpkgs#jq
 
