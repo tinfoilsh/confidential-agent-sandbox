@@ -40,15 +40,15 @@ The Perimeter adds the real credential upstream; never send a password.
 | `tcp` | The real host and port | `perimeter run` for proxy-aware tools, or `ssh -N -L PORT:HOST:PORT perimeter` |
 
 `perimeter run` and `perimeter shell` set proxy and CA variables, configure
-`git` and `gh` for GitHub, and export each credential as a placeholder in its
-usual variable, such as `GITHUB_TOKEN`. A variable shared by several connections
+`git` and `gh` for GitHub, and export each credential as a placeholder in the
+variables its tools read, such as `GH_TOKEN` or `ANTHROPIC_API_KEY`. A variable shared by several connections
 is exported as `MONITOR_CREDENTIAL_<CONNECTION>_<VARIABLE>`. Pass placeholders
 where a tool expects its credential; a request without one reaches the service
 unauthenticated. Never replace one with a real value. Select connections
 with `--connection NAME` when a host is ambiguous. In a bunker, traffic is
-routed without the CLI; `eval "$(perimeter env)"` exports the same placeholders
-and Git credential setup into the current shell, so plain `gh`, `git` and `curl`
-authenticate. Run it again after connections change.
+routed without the CLI, and a login shell exports the same placeholders
+and Git setup, so plain `gh`, `git` and `curl`
+authenticate. Run `eval "$(perimeter env)"` after connections change.
 
 `perimeter launch claude` after `perimeter setup --mcp` connects Claude to every
 ready MCP connection. In a Tinfoil bunker, agent settings preconfigure only the
