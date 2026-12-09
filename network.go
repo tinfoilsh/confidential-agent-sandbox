@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -26,6 +27,8 @@ const (
 	perimeterCA    = "/usr/local/share/ca-certificates/perimeter.crt"
 	connectTimeout = 10 * time.Second
 	retryDelay     = 2 * time.Second
+	probeInterval  = 15 * time.Second
+	probeFailures  = 3
 )
 
 // singBoxTemplate keeps the hostname of every connection: FakeIP answers A queries with
@@ -70,7 +73,54 @@ func networkMain([]string) error {
 	}()
 	singBox := exec.Command(singBoxPath, "run", "-c", singBoxConfig)
 	singBox.Stdout, singBox.Stderr = os.Stderr, os.Stderr
-	return fmt.Errorf("sing-box stopped: %v", singBox.Run())
+	if err := singBox.Start(); err != nil {
+		return err
+	}
+	var stopErr error
+	stopped := make(chan struct{})
+	go func() { stopErr = singBox.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+		return fmt.Errorf("sing-box stopped: %v", stopErr)
+	case <-tunnelStalled("http://"+perimeterAPI+"/healthz", stopped):
+		singBox.Process.Kill()
+		<-stopped
+		return errors.New("the Perimeter stopped answering through the tunnel; redialing")
+	}
+}
+
+// tunnelStalled fires when new connections through the tunnel keep failing. sing-box keeps
+// an SSH connection whose peer vanished until the kernel gives up on it, about 15 minutes,
+// and every connection opened meanwhile hangs on it; restarting it redials at once.
+func tunnelStalled(url string, stopped <-chan struct{}) <-chan struct{} {
+	stalled := make(chan struct{})
+	probe := &http.Client{Timeout: connectTimeout, Transport: &http.Transport{DisableKeepAlives: true}}
+	go func() {
+		failures := 0
+		for {
+			wait := probeInterval
+			if failures > 0 {
+				wait = retryDelay
+			}
+			select {
+			case <-stopped:
+				return
+			case <-time.After(wait):
+			}
+			response, err := probe.Get(url)
+			if err == nil {
+				response.Body.Close()
+				failures = 0
+				continue
+			}
+			if failures++; failures >= probeFailures {
+				log.Printf("tunnel: %d probes failed, last: %v", failures, err)
+				close(stalled)
+				return
+			}
+		}
+	}()
+	return stalled
 }
 
 // trustPerimeter adds the Perimeter's CA, which signs the connections the Perimeter
