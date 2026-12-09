@@ -85,6 +85,8 @@ RUN yes | DEBIAN_FRONTEND=noninteractive unminimize \
     && printf '%s\n' '[ -n "${MONITOR_CLIENT_PROFILE:-}" ] || . /etc/profile.d/nix.sh' >> /etc/bash.bashrc \
     && sed -i '/^# sudo hint$/,/^fi$/d' /etc/bash.bashrc \
     && rm -f /etc/ssh/ssh_host_* \
+    # The toolchain's ssh has no GSSAPI and warns on every run about Ubuntu's default enabling it.
+    && sed -i '/^[[:space:]]*GSSAPIAuthentication yes$/d' /etc/ssh/ssh_config \
     # PAM displays our static /etc/motd instead of Ubuntu's generated welcome.
     && rm -f /etc/update-motd.d/* /run/motd.dynamic /etc/legal \
     && echo 'session optional pam_motd.so noupdate' >> /etc/pam.d/runuser-l \
