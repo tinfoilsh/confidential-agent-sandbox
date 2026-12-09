@@ -454,10 +454,7 @@ class Session:
                 env.pop(name)
         for name in credential_names - RESERVED_ENV:
             env.pop(name, None)
-        env.pop("GH_TOKEN", None)
         env.update(placeholders)
-        if "GITHUB_TOKEN" in placeholders:
-            env["GH_TOKEN"] = placeholders["GITHUB_TOKEN"]
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env[name] = env[name.lower()] = proxy
         env["NO_PROXY"] = env["no_proxy"] = ""
@@ -569,8 +566,6 @@ def env_command(client):
     connections = [c for c in client.connections()["connections"] if c["placeholders"] is not None]
     placeholders = credential_environment(connections)
     env = {"GIT_CONFIG_COUNT": os.environ.get("GIT_CONFIG_COUNT", "0"), **placeholders}
-    if "GITHUB_TOKEN" in placeholders:
-        env["GH_TOKEN"] = placeholders["GITHUB_TOKEN"]
     # Transparent routing and the system CA cover the rest; Git only needs its credential helper.
     helper = GIT_HELPER.replace("SLOTS = []", "SLOTS = " + repr(github_slots(connections)))
     add_git_config(env, [("credential.helper", ""), ("credential.helper", "!" + shlex.quote(sys.executable) + " -c " + shlex.quote(helper)),
@@ -831,12 +826,15 @@ def policy_command(client, args):
         return 0
     if args.policy_action == "propose":
         body = {"reason": args.reason}
-        if args.changes:
-            raw = sys.stdin.read() if args.changes == "-" else Path(args.changes).read_text()
-            try:
-                body["changes"] = json.loads(raw)
-            except json.JSONDecodeError as err:
-                raise MonitorError(f"invalid structured changes JSON: {err}") from err
+        for form in ("changes", "rules"):
+            if file := getattr(args, form):
+                raw = sys.stdin.read() if file == "-" else Path(file).read_text()
+                try:
+                    body[form] = json.loads(raw)
+                except json.JSONDecodeError as err:
+                    raise MonitorError(f"invalid structured {form} JSON: {err}") from err
+        if args.minutes:
+            body["minutes"] = args.minutes
         if args.file:
             body["source"] = sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
         for pointer in args.delete:
@@ -869,6 +867,8 @@ def parser():
     propose = policy_commands.add_parser("propose", help="submit connection changes for owner review")
     propose.add_argument("file", nargs="?", help="TOML file, or - for stdin")
     propose.add_argument("--changes", metavar="FILE", help="structured Change[] JSON file, or - for stdin")
+    propose.add_argument("--rules", metavar="FILE", help="Rule[] JSON file, or - for stdin; each rule allows this identity a connection's action")
+    propose.add_argument("--minutes", type=int, help="how long the rules last once approved")
     propose.add_argument("--reason", required=True, help="explain why the connection change is needed")
     propose.add_argument("--delete", action="append", default=[], help="connection-scoped JSON Pointer to remove; repeat for multiple deletions")
     run = commands.add_parser("run", help="run a local command through the Perimeter")
