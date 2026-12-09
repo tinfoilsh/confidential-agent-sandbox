@@ -4,7 +4,6 @@
 
 Welcome to your bunker!
 
-Start coding:    claude, opencode, codex, and more
-
-Need another tool? Try nix run nixpkgs#hello or nix shell nixpkgs#jq.
+Agents      claude, codex, opencode and more are ready to run.
+Tools       Add a package for one shell:   nix shell nixpkgs#jq
 
