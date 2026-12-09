@@ -6,6 +6,7 @@ StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/bin/ssh -NT -F /etc/ssh/perimeter-reverse.conf perimeter
 Restart=always
+OOMScoreAdjust=-900
 RestartSec=2s
 TimeoutStopSec=10s
 

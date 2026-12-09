@@ -7,6 +7,7 @@ StartLimitIntervalSec=0
 ExecStart=/usr/local/libexec/workspace-attestation
 PassEnvironment=SANDBOX_OWNER_PUBLIC_KEY SANDBOX_INSTANCE_ID NO_MONITOR
 Restart=always
+OOMScoreAdjust=-900
 RestartSec=2s
 
 [Install]
