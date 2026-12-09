@@ -483,6 +483,12 @@ class Session:
             for key, value in (("proxy", proxy), ("sslCAInfo", str(bundle)), ("sslVerify", "true"), ("extraHeader", "")):
                 git_settings.append((f"http.{origin}.{key}", value))
         add_git_config(env, git_settings)
+        if listing.get("known_hosts"):
+            known_hosts = self.directory / "known_hosts"
+            known_hosts.write_text(listing["known_hosts"])
+            relay = shlex.join(self.client.ssh() + ["-W", "%h:%p", "--", self.client.ssh_host])
+            env["GIT_SSH_COMMAND"] = shlex.join(["ssh", "-o", f"ProxyCommand={relay}", "-o", f"UserKnownHostsFile={known_hosts}",
+                                                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes"])
         return env
 
 
@@ -886,6 +892,7 @@ def parser():
     catalog.add_argument("--json", action="store_true", help="show complete safe catalog metadata as JSON")
     if SING_BOX.exists():
         commands.add_parser("env", help="print exports of credential placeholders and Git setup for this shell")
+        commands.add_parser("known-hosts", help="print the host keys the Perimeter answers SSH with, for ssh's KnownHostsCommand")
     vm = vm_module()
     if vm:
         vm.add_commands(commands, policy_commands)
@@ -912,6 +919,9 @@ def main(argv=None):
             return policy_command(client, args)
         if args.command == "env":
             return env_command(client)
+        if args.command == "known-hosts":
+            print(client.connections().get("known_hosts", ""), end="")
+            return 0
         if args.command in ("run", "shell", "mcp"):
             if sys.version_info < (3, 11):
                 raise MonitorError("run, shell and mcp serve require Python 3.11 or newer")
