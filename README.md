@@ -107,7 +107,7 @@ placeholder from the new configuration. Custom `CODEX_HOME`, `QWEN_HOME`,
 the corresponding entry to that location.
 
 Perimeter still owns the cryptography. The existing system network service
-preserves DNS hostnames through its TUN/SOCKS/SSH connection. Perimeter routes
+preserves DNS hostnames through its SSH connection. Perimeter routes
 `inference.tinfoil.sh` to its Tinfoil connector, terminates client TLS with its
 CA, checks policy, substitutes the real credential, verifies the enclave,
 and establishes the attested upstream TLS connection. The sandbox's CA
