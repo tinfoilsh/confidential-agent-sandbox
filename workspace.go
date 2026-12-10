@@ -30,11 +30,13 @@ const (
 	// Formatting a new workspace can take minutes.
 	unlockTimeout = 10 * time.Minute
 
-	volumeControl  = "/run/tinfoil/volumes/workspace/control.sock"
+	volumeControl  = "/run/tinfoil/volumes/%s/control.sock"
+	volumeDevice   = "/dev/mapper/tinfoil-volume-%s"
+	workspaceSlot  = "workspace"
+	legacySlot     = "legacy"
 	volumeFormat   = 0x02
 	maxVolumeReply = 256
 	volumeConnect  = 10 * time.Second
-	legacyControl  = "/run/tinfoil/volumes/legacy/control.sock"
 	legacyFormat   = 0x01
 )
 
@@ -152,7 +154,9 @@ func (w *workspace) enroll(ctx context.Context, in enrollInput) (status, error) 
 func (w *workspace) openLocked(ctx context.Context, disk []byte, initialize bool) (status, error) {
 	unlockCtx, cancel := context.WithTimeout(ctx, unlockTimeout)
 	defer cancel()
-	if err := unlockVolume(unlockCtx, w.mount, disk, initialize); err != nil {
+	err := unlockVolume(unlockCtx, workspaceSlot, disk, initialize, false)
+	// A previous request may have opened the disk before its reply was lost.
+	if err != nil && !mounted(w.mount) {
 		return status{}, ownerError{"unlock failed: " + err.Error(), http.StatusBadGateway}
 	}
 	return w.status()
@@ -252,32 +256,23 @@ func (w *workspace) install(name string, data []byte) (bool, error) {
 	return err == nil, err
 }
 
-// unlockVolume sends key to the CVM's volume worker, which formats only a blank volume and
-// rejects initializing any other.
-func unlockVolume(ctx context.Context, mount string, key []byte, initialize bool) error {
-	operation := byte('u')
+// unlockVolume sends key to the CVM's worker for the volume in slot, which formats only a blank
+// volume and rejects initializing any other. A legacy key is the key file confidential-ubuntu's
+// workspace-unlock hashed to open a pre-Argon2id volume.
+func unlockVolume(ctx context.Context, slot string, key []byte, initialize, legacy bool) error {
+	control, format, operation := fmt.Sprintf(volumeControl, slot), byte(volumeFormat), byte('u')
+	if legacy {
+		digest := sha512.Sum512(key)
+		defer clear(digest[:])
+		key, format = digest[:], legacyFormat
+	}
 	if initialize {
 		operation = 'i'
 	}
-	reply, err := askVolume(ctx, volumeControl, volumeFormat, operation, key)
+	reply, err := askVolume(ctx, control, format, operation, key)
 	if err == nil && initialize && reply == "rejected" {
-		reply, err = askVolume(ctx, volumeControl, volumeFormat, 'u', key)
+		reply, err = askVolume(ctx, control, format, 'u', key)
 	}
-	// A previous request may have opened the disk before its reply was lost.
-	if (err != nil || reply == "") && mounted(mount) {
-		return nil
-	}
-	if err == nil && reply != "ok" {
-		err = fmt.Errorf("volume worker answered %q", reply)
-	}
-	return err
-}
-
-// unlockLegacyVolume opens a pre-Argon2id volume with the key file confidential-ubuntu's workspace-unlock hashed.
-func unlockLegacyVolume(ctx context.Context, key []byte) error {
-	digest := sha512.Sum512(key)
-	defer clear(digest[:])
-	reply, err := askVolume(ctx, legacyControl, legacyFormat, 'u', digest[:])
 	if err == nil && reply != "ok" {
 		err = fmt.Errorf("volume worker answered %q", reply)
 	}
@@ -328,6 +323,22 @@ func mounted(mount string) bool {
 		}
 	}
 	return false
+}
+
+// volumeMounts lists where this bunker sees the whole unlocked volume in slot, which the worker
+// mounts from the slot's device.
+func volumeMounts(slot string) []string {
+	data, _ := os.ReadFile("/proc/self/mountinfo")
+	var mounts []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields, source, _ := strings.Cut(line, " - ")
+		point, filesystem := strings.Fields(fields), strings.Fields(source)
+		if len(point) >= 5 && len(filesystem) > 1 && point[3] == "/" && filesystem[0] == "ext4" &&
+			filesystem[1] == fmt.Sprintf(volumeDevice, slot) {
+			mounts = append(mounts, point[4])
+		}
+	}
+	return mounts
 }
 
 // perimeterPin accepts exactly "ssh-ed25519 <key>" and returns its known_hosts line.
