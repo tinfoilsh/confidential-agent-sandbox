@@ -10,6 +10,7 @@ FROM golang:1.26-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b2
 COPY go.mod go.sum *.go /src/
 WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /out/usr/local/libexec/workspace-attestation . \
+    && install -d /out/usr/local/bin \
     # The service binary also answers as these helpers, by name.
     && ln -s ../libexec/workspace-attestation /out/usr/local/bin/workspace-unlock \
     && ln -s workspace-attestation /out/usr/local/libexec/workspace-keys \
