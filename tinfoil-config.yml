@@ -30,6 +30,8 @@ volumes:
       - model: nix
         source: nix/store
         target: store
+  # Unbound unless an older volume is attached to copy data from.
+  - name: legacy
 
 models:
   - name: nix
@@ -51,7 +53,7 @@ containers:
     networks: [dev]
     keys: [host-ssh, owner-session]
     models: [nix]
-    persistent_volumes: [workspace:/mnt/disk, workspace:/nix]
+    persistent_volumes: [workspace:/mnt/disk, workspace:/nix, legacy:/mnt/legacy]
 
     # Native SSH is also published through the Perimeter reverse connection.
     # sshd accepts only the measured owner public key.
