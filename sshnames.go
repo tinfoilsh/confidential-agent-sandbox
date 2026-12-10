@@ -16,7 +16,7 @@ import (
 
 const (
 	sshAliasesPath  = "/run/perimeter/connections.conf"
-	sshAliasRefresh = time.Minute
+	refreshInterval = time.Minute
 )
 
 var sshAliasName = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
@@ -29,7 +29,7 @@ func refreshSSHAliases() {
 		if err := writeSSHAliases(api); err != nil {
 			log.Printf("ssh aliases: %v", err)
 		}
-		time.Sleep(sshAliasRefresh)
+		time.Sleep(refreshInterval)
 	}
 }
 
@@ -74,12 +74,16 @@ func writeSSHAliases(api *http.Client) error {
 		fmt.Fprintf(&config, "Host %s\n    HostName %s.perimeter\n    HostKeyAlias perimeter\n    UserKnownHostsFile /run/perimeter/known_hosts\n"+
 			"    GlobalKnownHostsFile /dev/null\n    StrictHostKeyChecking yes\n    UpdateHostKeys no\n", strings.Join(names, " "), c.Name)
 	}
-	if current, err := os.ReadFile(sshAliasesPath); err == nil && bytes.Equal(current, config.Bytes()) {
+	return replaceFile(sshAliasesPath, config.Bytes())
+}
+
+func replaceFile(path string, content []byte) error {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 		return nil
 	}
-	next := sshAliasesPath + ".new"
-	if err := os.WriteFile(next, config.Bytes(), 0o644); err != nil {
+	next := path + ".new"
+	if err := os.WriteFile(next, content, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(next, sshAliasesPath)
+	return os.Rename(next, path)
 }
