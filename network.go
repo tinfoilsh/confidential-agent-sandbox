@@ -31,6 +31,8 @@ const (
 	perimeterUser    = "perimeter"
 	perimeterAPI     = "agent.perimeter:80"
 	maxListingBytes  = 16 << 20
+	perimeterCLI     = "/usr/local/bin/perimeter"
+	shellEnvPath     = "/run/perimeter/env"
 	// resolverAddress is the nameserver in resolv.conf; captured TCP connections land on it too.
 	resolverAddress = "100.127.255.2"
 	proxyPort       = 1080
@@ -100,6 +102,7 @@ func networkMain([]string) error {
 		}
 	}()
 	go refreshSSHAliases()
+	go refreshShellEnv()
 	names := &fakeNames{next: fakeIPs.Addr().Next(), byName: map[string]netip.Addr{}, byAddr: map[netip.Addr]string{}}
 	perimeter := &perimeterClient{config: &ssh.ClientConfig{User: perimeterUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(identity)},
 		HostKeyCallback: ssh.FixedHostKey(hostKey), Timeout: connectTimeout}}
@@ -301,4 +304,20 @@ func trustPerimeter() error {
 		return err
 	}
 	return exec.Command("update-ca-certificates", "--fresh").Run()
+}
+
+// refreshShellEnv spares a login the wait for the Perimeter and lets open shells follow its connections.
+func refreshShellEnv() {
+	for {
+		env := exec.Command(perimeterCLI, "--timeout", fmt.Sprint(connectTimeout.Seconds()), "env")
+		env.Stderr = os.Stderr
+		exports, err := env.Output()
+		if err == nil {
+			err = replaceFile(shellEnvPath, exports)
+		}
+		if err != nil {
+			log.Printf("shell environment: %v", err)
+		}
+		time.Sleep(refreshInterval)
+	}
 }
