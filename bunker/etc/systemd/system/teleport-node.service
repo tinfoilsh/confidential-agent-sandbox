@@ -1,0 +1,16 @@
+[Unit]
+Description=Teleport node joined through Perimeter
+After=perimeter-network.service
+ConditionPathExists=/etc/teleport.yaml
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/nix/var/nix/profiles/default/bin/teleport start --config=/etc/teleport.yaml --pid-file=/run/teleport.pid
+ExecReload=/bin/sh -c "exec pkill -HUP -L -F /run/teleport.pid"
+PIDFile=/run/teleport.pid
+Restart=always
+RestartSec=5s
+LimitNOFILE=524288
+
+[Install]
+WantedBy=multi-user.target

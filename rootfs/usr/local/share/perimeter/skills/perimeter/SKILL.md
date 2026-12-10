@@ -38,6 +38,7 @@ The Perimeter adds the real credential upstream; never send a password.
 | `tinfoil` | `https://NAME.perimeter/v1`, OpenAI- or Anthropic-compatible, with any API key | The same URL under `perimeter run` |
 | `ssh`, `sftp`, `postgres`, `redis`, `imap`, `smtp`, `mqtt`, `nats` | `NAME.perimeter` on the usual port | `ssh -N -L PORT:NAME.perimeter:PORT perimeter`, then `127.0.0.1:PORT` |
 | `tcp` | The real host and port | `perimeter run` for proxy-aware tools, or `ssh -N -L PORT:HOST:PORT perimeter` |
+| `teleport` | `sudo perimeter teleport-node [CONNECTION]` configures and starts a Teleport SSH node that joins its cluster | Not available |
 
 `perimeter run` and `perimeter shell` set proxy and CA variables, configure
 `git` and `gh` for GitHub, and export each credential as a placeholder in the
