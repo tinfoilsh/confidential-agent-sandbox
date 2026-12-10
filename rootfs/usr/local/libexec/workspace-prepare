@@ -11,7 +11,6 @@ ln -sfn /tinfoil/models/nix/nix/var/nix/profiles/default /nix/var/nix/profiles/d
 [[ -d $disk/workspace ]] || install -d -o sandbox -g sandbox "$disk/workspace"
 # Keyed by the image's package set, so a rebuilt image starts from a clean layer.
 overlay=$disk/overlay/$(sha256sum /var/lib/dpkg/status | cut -c1-16)
-mount --make-rprivate /
 for dir in usr etc var opt; do
     install -d "$overlay/$dir/upper" "$overlay/$dir/work" /run/overlay
     mount -t overlay overlay -o "lowerdir=/$dir,upperdir=$overlay/$dir/upper,workdir=$overlay/$dir/work" /run/overlay

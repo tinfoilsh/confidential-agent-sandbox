@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -194,28 +196,54 @@ func keysMain([]string) error {
 }
 
 // unlockMain is workspace-unlock, which the CLI runs over SSH as the sandbox user: it sends the
-// key on stdin to the volume worker, initializing a blank volume when asked, or with --status
-// reports whether the workspace is unlocked, or with --legacy opens the old volume named legacy.
+// key on stdin to a volume worker, initializing a blank volume when asked, or with --status
+// reports whether the workspace is unlocked. --legacy sends the key file of a volume from an
+// older image. --slot names the volume, by default workspace, or legacy with --legacy, and
+// --mount binds it at one more path.
 func unlockMain(args []string) error {
-	initialize, status := slices.Equal(args, []string{"--initialize"}), slices.Equal(args, []string{"--status"})
-	legacy := slices.Equal(args, []string{"--legacy"})
-	if len(args) > 0 && !initialize && !status && !legacy {
-		return errors.New("usage: workspace-unlock [--initialize | --status | --legacy] < key")
+	flags := flag.NewFlagSet("", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	initialize, status, legacy := flags.Bool("initialize", false, ""), flags.Bool("status", false, ""), flags.Bool("legacy", false, "")
+	slot, mount := flags.String("slot", "", ""), flags.String("mount", "", "")
+	if flags.Parse(args) != nil || flags.NArg() > 0 || *status && flags.NFlag() > 1 || *initialize && *legacy {
+		return errors.New("usage: workspace-unlock [--status | [--initialize | --legacy] [--slot NAME] [--mount PATH] < key]")
 	}
 	if os.Geteuid() != 0 {
 		return syscall.Exec("/usr/bin/sudo", append([]string{"sudo", "-n", "--", unlockPath}, args...), os.Environ())
 	}
-	if status {
+	if *status {
 		fmt.Println(volumeState(workspaceDisk))
 		return nil
+	}
+	if *slot == "" {
+		*slot = workspaceSlot
+		if *legacy {
+			*slot = legacySlot
+		}
 	}
 	key, err := io.ReadAll(os.Stdin)
 	defer clear(key)
 	if err != nil {
 		return err
 	}
-	if legacy {
-		return unlockLegacyVolume(context.Background(), key)
+	err = unlockVolume(context.Background(), *slot, key, *initialize, *legacy)
+	mounts := volumeMounts(*slot)
+	// A previous request may have opened the volume before its reply was lost.
+	if err != nil && len(mounts) == 0 {
+		return err
 	}
-	return unlockVolume(context.Background(), workspaceDisk, key, initialize)
+	if *mount == "" {
+		return nil
+	}
+	path, err := filepath.Abs(*mount)
+	if err != nil || slices.Contains(mounts, path) {
+		return err
+	}
+	if len(mounts) == 0 {
+		return fmt.Errorf("volume %s is unlocked, but this bunker has no mount for it", *slot)
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
+	return unix.Mount(mounts[0], path, "", unix.MS_BIND, "")
 }
