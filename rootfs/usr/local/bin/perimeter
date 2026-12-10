@@ -31,8 +31,8 @@ from urllib.parse import urlsplit
 
 
 AGENT_HOST = "agent.perimeter"
-# Sandbox images ship sing-box; the env command appears only there.
-SING_BOX = Path("/usr/local/bin/sing-box")
+# Sandbox images ship perimeter-network; the env command appears only there.
+PERIMETER_NETWORK = Path("/usr/local/libexec/perimeter-network")
 # Written by ./install.sh --daemon for the local Perimeter.
 DAEMON_SSH_CONFIG = Path.home() / ".local/share/perimeter/server/ssh_config"
 
@@ -884,7 +884,7 @@ def parser():
     connections.add_argument("--json", action="store_true", help="include host and access settings as JSON")
     catalog = commands.add_parser("catalog", help="list connection types available for owner-reviewed setup")
     catalog.add_argument("--json", action="store_true", help="show complete safe catalog metadata as JSON")
-    if SING_BOX.exists():
+    if PERIMETER_NETWORK.exists():
         commands.add_parser("env", help="print exports of credential placeholders and Git setup for this shell")
     vm = vm_module()
     if vm:

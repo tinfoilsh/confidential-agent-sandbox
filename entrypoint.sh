@@ -73,7 +73,7 @@ fi
 if [[ ${NO_MONITOR:-} == 1 ]]; then
     mount --bind /dev/null /etc/systemd/system/perimeter-network.service
 else
-    # Keep DNS inside the Perimeter's TUN, including while its SSH connection is down.
+    # perimeter-network answers DNS here, including while its SSH connection is down.
     printf 'nameserver 100.127.255.2\noptions timeout:1 attempts:2\n' > /etc/resolv.conf
 fi
 # Leave device management with the CVM, while its cgroup submount stays writable.

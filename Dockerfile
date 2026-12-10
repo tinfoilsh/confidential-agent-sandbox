@@ -7,13 +7,6 @@
 ARG BASE_IMAGE=docker.io/library/ubuntu:24.04@sha256:224a1869083a311ef3f13648a154ba79832fbef6364d31493642ca03082da254
 
 FROM golang:1.26-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS build
-ARG SING_BOX_VERSION=1.14.3
-ARG SING_BOX_SHA256=e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee
-RUN wget -qO /tmp/sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" \
-    && echo "${SING_BOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/sing-box.tar.gz -C /tmp \
-    && install -D "/tmp/sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" /out/usr/local/bin/sing-box \
-    && install -D -m 0644 "/tmp/sing-box-${SING_BOX_VERSION}-linux-amd64/LICENSE" /out/usr/local/share/licenses/sing-box/LICENSE
 COPY go.mod go.sum *.go /src/
 WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /out/usr/local/libexec/workspace-attestation . \
