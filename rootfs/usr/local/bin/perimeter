@@ -2,6 +2,7 @@
 """Discover and use connections through the Perimeter's authenticated SSH tunnel."""
 
 import argparse
+import base64
 import contextlib
 import fnmatch
 import functools
@@ -472,17 +473,18 @@ class Session:
         else:
             env.pop("MONITOR_SSH_CONFIG", None)
         git_slots = github_slots(connections)
-        helper = self.directory / "git-credential"
-        helper.write_text(GIT_HELPER.replace("SLOTS = []", "SLOTS = " + repr(git_slots)))
-        helper.chmod(0o700)
-        git_settings = [("http.proxy", proxy), ("http.sslCAInfo", str(bundle)), ("http.sslVerify", "true"),
-                        ("credential.helper", ""), ("credential.helper", "!" + shlex.quote(sys.executable) + " " + shlex.quote(str(helper))),
-                        ("credential.useHttpPath", "true")]
+        git_settings = [("http.proxy", proxy), ("http.sslCAInfo", str(bundle)), ("http.sslVerify", "true"), ("credential.helper", "")]
         for origin in sorted({s["origin"] for s in git_slots}):
             # URL-specific Git configuration outranks generic http settings.
             for key, value in (("proxy", proxy), ("sslCAInfo", str(bundle)), ("sslVerify", "true"), ("extraHeader", "")):
                 git_settings.append((f"http.{origin}.{key}", value))
-        add_git_config(env, git_settings)
+        add_git_config(env, git_settings + git_headers(git_slots))
+        if listing.get("known_hosts"):
+            known_hosts = self.directory / "known_hosts"
+            known_hosts.write_text(listing["known_hosts"])
+            relay = shlex.join(self.client.ssh() + ["-W", "%h:%p", "--", self.client.ssh_host])
+            env["GIT_SSH_COMMAND"] = shlex.join(["ssh", "-o", f"ProxyCommand={relay}", "-o", f"UserKnownHostsFile={known_hosts}",
+                                                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes"])
         return env
 
 
@@ -527,25 +529,18 @@ def credential_environment(connections):
             env[variable] = entries[0][2]
     return env
 
-GIT_HELPER = '''import sys
-SLOTS = []
-if sys.argv[1:] != ["get"]:
-    sys.exit(0)
-fields = dict(line.rstrip("\\n").split("=", 1) for line in sys.stdin if "=" in line)
-origin = fields.get("protocol", "") + "://" + fields.get("host", "")
-path = "/" + fields.get("path", "").lstrip("/")
-slots = [s for s in SLOTS if s["origin"] == origin and
-         (path == s["path"] or path.startswith(s["path"].rstrip("/") + "/"))]
-if len(slots) == 1:
-    print("username=x-access-token")
-    print("password=" + slots[0]["password"])
-'''
-
-
 def github_slots(connections):
     return [{"origin": s["origin"], "path": s.get("path", ""), "password": c["placeholders"][s["value"]]}
             for c in connections for s in c["slots"] or []
             if s.get("basic") == "password" and s["origin"] == "https://github.com" and s["value"] in c["placeholders"]]
+
+
+def git_headers(slots):
+    urls = [s["origin"] + s["path"] for s in slots]
+    # An empty value drops the headers of less specific URLs, so a URL two slots share sends none.
+    return [(f"http.{url}.extraHeader", "") for url in urls] + [
+        (f"http.{url}.extraHeader", "Authorization: Basic " + base64.b64encode(f"x-access-token:{s['password']}".encode()).decode())
+        for s, url in zip(slots, urls) if urls.count(url) == 1]
 
 
 def add_git_config(env, settings):
@@ -566,10 +561,8 @@ def env_command(client):
     connections = [c for c in client.connections()["connections"] if c["placeholders"] is not None]
     placeholders = credential_environment(connections)
     env = {"GIT_CONFIG_COUNT": os.environ.get("GIT_CONFIG_COUNT", "0"), **placeholders}
-    # Transparent routing and the system CA cover the rest; Git only needs its credential helper.
-    helper = GIT_HELPER.replace("SLOTS = []", "SLOTS = " + repr(github_slots(connections)))
-    add_git_config(env, [("credential.helper", ""), ("credential.helper", "!" + shlex.quote(sys.executable) + " -c " + shlex.quote(helper)),
-                         ("credential.useHttpPath", "true")])
+    # Transparent routing and the system CA cover the rest; Git only needs its Authorization headers.
+    add_git_config(env, [("credential.helper", ""), *git_headers(github_slots(connections))])
     print("\n".join(f"export {key}={shlex.quote(value)}" for key, value in env.items()))
     return 0
 
@@ -886,6 +879,7 @@ def parser():
     catalog.add_argument("--json", action="store_true", help="show complete safe catalog metadata as JSON")
     if PERIMETER_NETWORK.exists():
         commands.add_parser("env", help="print exports of credential placeholders and Git setup for this shell")
+        commands.add_parser("known-hosts", help="print the host keys the Perimeter answers SSH with, for ssh's KnownHostsCommand")
     vm = vm_module()
     if vm:
         vm.add_commands(commands, policy_commands)
@@ -912,6 +906,9 @@ def main(argv=None):
             return policy_command(client, args)
         if args.command == "env":
             return env_command(client)
+        if args.command == "known-hosts":
+            print(client.connections().get("known_hosts", ""), end="")
+            return 0
         if args.command in ("run", "shell", "mcp"):
             if sys.version_info < (3, 11):
                 raise MonitorError("run, shell and mcp serve require Python 3.11 or newer")
