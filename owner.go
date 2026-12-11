@@ -129,8 +129,16 @@ func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHel
 	}
 	c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
 		switch call.Method + " " + call.Path {
-		case "GET /status", "POST /unlock":
+		case "GET /status":
 		case "POST /enroll":
+			// The volume lists the members, so the admin's disk key unlocks it before the admin is looked up there.
+			var in unlockInput
+			if json.Unmarshal(call.Body, &in) != nil {
+				return respond(nil, errMalformed)
+			}
+			if _, err := s.workspace.open(context.WithoutCancel(ctx), in); err != nil {
+				return respond(nil, err)
+			}
 			if !s.isMember(admin) {
 				return respond(nil, errNotMember)
 			}
