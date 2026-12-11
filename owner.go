@@ -28,8 +28,8 @@ var adminRoutes = []string{"GET /status", "POST /enroll", "POST /unlock"}
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ownerServer serves the owner socket. The measured owner may make every call, a key it signed for may
-// enroll and unlock, members listed on the unlocked volume may open shells and read the endorsement,
-// and every other key is refused.
+// unlock and, while it is a member, enroll, members listed on the unlocked volume may open shells and
+// read the endorsement, and every other key is refused.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -79,7 +79,7 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case authorizedKey(signer) == authorizedKey(s.key):
 		s.serveOwner(r.Context(), c, hello)
 	case hello.Unlock != nil && s.mayUnlock(signer, hello.Unlock):
-		s.serveAdmin(r.Context(), c, hello)
+		s.serveAdmin(r.Context(), c, hello, signer)
 	case s.isMember(signer):
 		s.serveMember(r.Context(), c, hello)
 	default:
@@ -122,16 +122,21 @@ func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHe
 	}
 }
 
-// serveAdmin lets a key the owner signed for check, enroll and unlock the bunker, and nothing else.
-func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHello) {
+// serveAdmin lets a key the owner signed for unlock the bunker, and enroll it while the volume lists the
+// key as a member, so removing the member takes enrolling back.
+func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHello, key ssh.PublicKey) {
 	if hello.Open != "rpc" {
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 		return
 	}
 	c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
+		route := call.Method + " " + call.Path
 		effect := s.ownerRoute(call)
-		if effect == nil || !slices.Contains(adminRoutes, call.Method+" "+call.Path) {
+		if effect == nil || !slices.Contains(adminRoutes, route) {
 			return respond(nil, errMalformed)
+		}
+		if route == "POST /enroll" && !s.isMember(key) {
+			return respond(nil, errNotMember)
 		}
 		return respond(effect(ctx))
 	})
