@@ -23,6 +23,8 @@ const (
 	unlockGrant   = "tinfoil-bunker-grant-v1\x00"
 )
 
+var adminRoutes = []string{"GET /status", "POST /enroll", "POST /unlock"}
+
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ownerServer serves the owner socket. The measured owner may make every call, a key it signed for may
@@ -73,10 +75,11 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	owner := authorizedKey(signer) == authorizedKey(s.key)
 	switch {
-	case owner, hello.Open == "rpc" && s.mayUnlock(signer, hello.Unlock):
-		s.serveOwner(r.Context(), c, hello, owner)
+	case authorizedKey(signer) == authorizedKey(s.key):
+		s.serveOwner(r.Context(), c, hello)
+	case hello.Unlock != nil && s.mayUnlock(signer, hello.Unlock):
+		s.serveAdmin(r.Context(), c, hello)
 	case s.isMember(signer):
 		s.serveMember(r.Context(), c, hello)
 	default:
@@ -84,13 +87,13 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveOwner gives the measured owner every call or a shell, and a key it signed for every call but the members'.
-func (s *ownerServer) serveOwner(ctx context.Context, c *Channel, hello ownerHello, owner bool) {
+// serveOwner gives the measured owner every call or a shell.
+func (s *ownerServer) serveOwner(ctx context.Context, c *Channel, hello ownerHello) {
 	switch hello.Open {
 	case "rpc":
 		c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
 			effect := s.ownerRoute(call)
-			if effect == nil || !owner && strings.HasPrefix(call.Path, "/members") {
+			if effect == nil {
 				return respond(nil, errMalformed)
 			}
 			return respond(effect(ctx))
@@ -117,6 +120,21 @@ func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHe
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 	}
+}
+
+// serveAdmin lets a key the owner signed for check, enroll and unlock the bunker, and nothing else.
+func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHello) {
+	if hello.Open != "rpc" {
+		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
+		return
+	}
+	c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
+		effect := s.ownerRoute(call)
+		if effect == nil || !slices.Contains(adminRoutes, call.Method+" "+call.Path) {
+			return respond(nil, errMalformed)
+		}
+		return respond(effect(ctx))
+	})
 }
 
 // mayUnlock reports whether the owner signed for key to enroll and unlock this instance.
