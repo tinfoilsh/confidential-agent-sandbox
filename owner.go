@@ -20,12 +20,14 @@ import (
 const (
 	ownerProtocol = "sandbox-owner-v1"
 	maxOwnerBytes = 512 << 10
+	adminGrant    = "tinfoil-bunker-grant-v1\x00"
 )
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves the owner socket. The measured owner may make every call, members listed on the
-// unlocked volume may open shells and read the endorsement, and every other key is refused.
+// ownerServer serves the owner socket. The measured owner may make every call, an admin may unlock and
+// enroll, members listed on the unlocked volume may open shells and read the endorsement, and every
+// other key is refused.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -36,9 +38,10 @@ type ownerServer struct {
 
 // ownerHello opens a session as RPC or as one shell of the given size.
 type ownerHello struct {
-	Open string `json:"open"`
-	Cols uint32 `json:"cols"`
-	Rows uint32 `json:"rows"`
+	Open  string `json:"open"`
+	Cols  uint32 `json:"cols"`
+	Rows  uint32 `json:"rows"`
+	Grant []byte `json:"grant"`
 }
 
 // ownerError is a failure the owner sees; class names the shared contract's error.
@@ -73,6 +76,8 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case authorizedKey(signer) == authorizedKey(s.key):
 		s.serveOwner(r.Context(), c, hello)
+	case s.isAdmin(signer, hello.Grant):
+		s.serveAdmin(r.Context(), c, hello, signer)
 	case s.isMember(signer):
 		s.serveMember(r.Context(), c, hello)
 	default:
@@ -113,6 +118,45 @@ func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHe
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 	}
+}
+
+// serveAdmin gives an admin the calls that bring a restarted bunker back, and nothing else. Its grant
+// never expires, so enrolling also needs the unlocked volume to still list it as a member.
+func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHello, admin ssh.PublicKey) {
+	if hello.Open != "rpc" {
+		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
+		return
+	}
+	c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
+		switch call.Method + " " + call.Path {
+		case "GET /status":
+		case "POST /enroll":
+			// The volume lists the members, so the admin's disk key unlocks it before the admin is looked up there.
+			var in unlockInput
+			if json.Unmarshal(call.Body, &in) != nil {
+				return respond(nil, errMalformed)
+			}
+			if _, err := s.workspace.open(context.WithoutCancel(ctx), in); err != nil {
+				return respond(nil, err)
+			}
+			if !s.isMember(admin) {
+				return respond(nil, errNotMember)
+			}
+		default:
+			return respond(nil, errMalformed)
+		}
+		effect := s.ownerRoute(call)
+		if effect == nil {
+			return respond(nil, errMalformed)
+		}
+		return respond(effect(ctx))
+	})
+}
+
+// isAdmin reports whether the owner signed grant for key and this instance, which a locked bunker can check.
+func (s *ownerServer) isAdmin(key ssh.PublicKey, grant []byte) bool {
+	message := adminGrant + s.instance + "\x00" + authorizedKey(key)
+	return s.key.Verify([]byte(message), &ssh.Signature{Format: s.key.Type(), Blob: grant}) == nil
 }
 
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.

@@ -43,6 +43,7 @@ const (
 var (
 	errIdentityConflict = ownerError{"identity_conflict", http.StatusConflict}
 	errWorkspaceLocked  = ownerError{"the workspace is locked; unlock it first", http.StatusConflict}
+	errNotMember        = ownerError{"only a member of the unlocked bunker may enroll it", http.StatusForbidden}
 )
 
 // workspace owns this boot's Perimeter credentials in /run/perimeter and its volume unlock.
