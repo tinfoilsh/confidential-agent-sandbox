@@ -20,7 +20,7 @@ import (
 const (
 	ownerProtocol = "sandbox-owner-v1"
 	maxOwnerBytes = 512 << 10
-	unlockGrant = "tinfoil-bunker-grant-v1\x00"
+	unlockGrant   = "tinfoil-bunker-grant-v1\x00"
 )
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -38,9 +38,9 @@ type ownerServer struct {
 
 // ownerHello opens a session as RPC or as one shell of the given size.
 type ownerHello struct {
-	Open string `json:"open"`
-	Cols uint32 `json:"cols"`
-	Rows uint32 `json:"rows"`
+	Open   string `json:"open"`
+	Cols   uint32 `json:"cols"`
+	Rows   uint32 `json:"rows"`
 	Unlock []byte `json:"unlock"`
 }
 
