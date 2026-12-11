@@ -1,5 +1,5 @@
 # Any image built with the drop-in, as in this directory's Dockerfile, runs as a Bunker.
-cvm-version: 0.15.5-rc.3@sha256:2aec25a363b4eedc87d0d813d4cdf63885d2efbe13cbef87499afe2ab4d09454
+cvm-version: 0.15.8@sha256:d1855b33bd0c386abe61693a579f19ecdbada2f052bfa9ebc0cd116b5005f9f4
 cpus: 4
 memory: 8192
 
