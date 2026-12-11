@@ -20,7 +20,6 @@ import (
 const (
 	ownerProtocol = "sandbox-owner-v1"
 	maxOwnerBytes = 512 << 10
-	// unlockGrant begins what the owner signs for a key that may enroll and unlock this instance.
 	unlockGrant = "tinfoil-bunker-grant-v1\x00"
 )
 
@@ -42,7 +41,6 @@ type ownerHello struct {
 	Open string `json:"open"`
 	Cols uint32 `json:"cols"`
 	Rows uint32 `json:"rows"`
-	// Unlock is the owner's signature for the session's key, which a locked bunker can check.
 	Unlock []byte `json:"unlock"`
 }
 
