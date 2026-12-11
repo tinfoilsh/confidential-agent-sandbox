@@ -20,16 +20,14 @@ import (
 const (
 	ownerProtocol = "sandbox-owner-v1"
 	maxOwnerBytes = 512 << 10
-	unlockGrant   = "tinfoil-bunker-grant-v1\x00"
+	adminGrant    = "tinfoil-bunker-grant-v1\x00"
 )
-
-var adminRoutes = []string{"GET /status", "POST /enroll", "POST /unlock"}
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves the owner socket. The measured owner may make every call, a key it signed for may
-// unlock and, while it is a member, enroll, members listed on the unlocked volume may open shells and
-// read the endorsement, and every other key is refused.
+// ownerServer serves the owner socket. The measured owner may make every call, an admin may unlock and
+// enroll, members listed on the unlocked volume may open shells and read the endorsement, and every
+// other key is refused.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -40,10 +38,10 @@ type ownerServer struct {
 
 // ownerHello opens a session as RPC or as one shell of the given size.
 type ownerHello struct {
-	Open   string `json:"open"`
-	Cols   uint32 `json:"cols"`
-	Rows   uint32 `json:"rows"`
-	Unlock []byte `json:"unlock"`
+	Open  string `json:"open"`
+	Cols  uint32 `json:"cols"`
+	Rows  uint32 `json:"rows"`
+	Grant []byte `json:"grant"`
 }
 
 // ownerError is a failure the owner sees; class names the shared contract's error.
@@ -78,7 +76,7 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case authorizedKey(signer) == authorizedKey(s.key):
 		s.serveOwner(r.Context(), c, hello)
-	case hello.Unlock != nil && s.mayUnlock(signer, hello.Unlock):
+	case s.isAdmin(signer, hello.Grant):
 		s.serveAdmin(r.Context(), c, hello, signer)
 	case s.isMember(signer):
 		s.serveMember(r.Context(), c, hello)
@@ -122,30 +120,35 @@ func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHe
 	}
 }
 
-// serveAdmin lets a key the owner signed for unlock the bunker, and enroll it while the volume lists the
-// key as a member, so removing the member takes enrolling back.
-func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHello, key ssh.PublicKey) {
+// serveAdmin gives an admin the calls that bring a restarted bunker back, and nothing else. Its grant
+// never expires, so enrolling also needs the unlocked volume to still list it as a member.
+func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHello, admin ssh.PublicKey) {
 	if hello.Open != "rpc" {
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 		return
 	}
 	c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
-		route := call.Method + " " + call.Path
-		effect := s.ownerRoute(call)
-		if effect == nil || !slices.Contains(adminRoutes, route) {
+		switch call.Method + " " + call.Path {
+		case "GET /status", "POST /unlock":
+		case "POST /enroll":
+			if !s.isMember(admin) {
+				return respond(nil, errNotMember)
+			}
+		default:
 			return respond(nil, errMalformed)
 		}
-		if route == "POST /enroll" && !s.isMember(key) {
-			return respond(nil, errNotMember)
+		effect := s.ownerRoute(call)
+		if effect == nil {
+			return respond(nil, errMalformed)
 		}
 		return respond(effect(ctx))
 	})
 }
 
-// mayUnlock reports whether the owner signed for key to enroll and unlock this instance.
-func (s *ownerServer) mayUnlock(key ssh.PublicKey, signature []byte) bool {
-	message := unlockGrant + s.instance + "\x00" + authorizedKey(key)
-	return s.key.Verify([]byte(message), &ssh.Signature{Format: s.key.Type(), Blob: signature}) == nil
+// isAdmin reports whether the owner signed grant for key and this instance, which a locked bunker can check.
+func (s *ownerServer) isAdmin(key ssh.PublicKey, grant []byte) bool {
+	message := adminGrant + s.instance + "\x00" + authorizedKey(key)
+	return s.key.Verify([]byte(message), &ssh.Signature{Format: s.key.Type(), Blob: grant}) == nil
 }
 
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
