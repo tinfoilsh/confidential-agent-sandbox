@@ -20,12 +20,15 @@ import (
 const (
 	ownerProtocol = "sandbox-owner-v1"
 	maxOwnerBytes = 512 << 10
+	// unlockGrant begins what the owner signs for a key that may enroll and unlock this instance.
+	unlockGrant = "tinfoil-bunker-grant-v1\x00"
 )
 
 var instancePattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ownerServer serves the owner socket. The measured owner may make every call, members listed on the
-// unlocked volume may open shells and read the endorsement, and every other key is refused.
+// ownerServer serves the owner socket. The measured owner may make every call, a key it signed for may
+// enroll and unlock, members listed on the unlocked volume may open shells and read the endorsement,
+// and every other key is refused.
 type ownerServer struct {
 	key        ssh.PublicKey
 	sessionKey noise.DHKey
@@ -39,6 +42,8 @@ type ownerHello struct {
 	Open string `json:"open"`
 	Cols uint32 `json:"cols"`
 	Rows uint32 `json:"rows"`
+	// Unlock is the owner's signature for the session's key, which a locked bunker can check.
+	Unlock []byte `json:"unlock"`
 }
 
 // ownerError is a failure the owner sees; class names the shared contract's error.
@@ -70,9 +75,10 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	owner := authorizedKey(signer) == authorizedKey(s.key)
 	switch {
-	case authorizedKey(signer) == authorizedKey(s.key):
-		s.serveOwner(r.Context(), c, hello)
+	case owner, hello.Open == "rpc" && s.mayUnlock(signer, hello.Unlock):
+		s.serveOwner(r.Context(), c, hello, owner)
 	case s.isMember(signer):
 		s.serveMember(r.Context(), c, hello)
 	default:
@@ -80,13 +86,13 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveOwner gives the measured owner every call or a shell.
-func (s *ownerServer) serveOwner(ctx context.Context, c *Channel, hello ownerHello) {
+// serveOwner gives the measured owner every call or a shell, and a key it signed for every call but the members'.
+func (s *ownerServer) serveOwner(ctx context.Context, c *Channel, hello ownerHello, owner bool) {
 	switch hello.Open {
 	case "rpc":
 		c.ServeRPC(ctx, maxOwnerBytes, func(ctx context.Context, call Call) Reply {
 			effect := s.ownerRoute(call)
-			if effect == nil {
+			if effect == nil || !owner && strings.HasPrefix(call.Path, "/members") {
 				return respond(nil, errMalformed)
 			}
 			return respond(effect(ctx))
@@ -113,6 +119,12 @@ func (s *ownerServer) serveMember(ctx context.Context, c *Channel, hello ownerHe
 	default:
 		c.Conn.Close(websocket.StatusPolicyViolation, errMalformed.Error())
 	}
+}
+
+// mayUnlock reports whether the owner signed for key to enroll and unlock this instance.
+func (s *ownerServer) mayUnlock(key ssh.PublicKey, signature []byte) bool {
+	message := unlockGrant + s.instance + "\x00" + authorizedKey(key)
+	return s.key.Verify([]byte(message), &ssh.Signature{Format: s.key.Type(), Blob: signature}) == nil
 }
 
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
