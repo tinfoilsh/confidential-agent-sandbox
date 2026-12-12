@@ -3,6 +3,7 @@
   "providers": {
     "tinfoil": {
       "name": "Tinfoil through Perimeter",
+      "env": [],
       "package": "aisdk:@ai-sdk/openai-compatible",
       "settings": {
         "baseURL": "https://tinfoil.perimeter/v1",
