@@ -239,35 +239,6 @@ def write_codex(path, models):
         write_settings(path, updated)
 
 
-def write_favorites(state, models):
-    """Put each Tinfoil model in OpenCode's favorites once; one the user removes stays removed."""
-    if not state.is_dir():
-        return
-    ids = [m["id"] for m in models]
-    offered_path = state / "tinfoil-favorites.json"
-    try:
-        offered = set(json.loads(offered_path.read_text()))
-    except (OSError, ValueError, TypeError):
-        offered = set()
-
-    def update(data):
-        kept = [f for f in data.get("favorite", [])
-                if f.get("providerID") != "tinfoil" or f.get("modelID") in ids]
-        marked = {f.get("modelID") for f in kept if f.get("providerID") == "tinfoil"}
-        new = [{"providerID": "tinfoil", "modelID": i} for i in ids if i not in offered and i not in marked]
-        if new or kept != data.get("favorite", []):
-            for key, empty in (("recent", []), ("variant", {}), ("speed", {})):
-                data.setdefault(key, empty)
-            data["favorite"] = new + kept
-
-    try:
-        update_json(state / "model.json", update)
-        if offered != set(ids):
-            write_settings(offered_path, json.dumps(ids) + "\n")
-    except OSError as error:
-        print(f"seed-agent-config: preserving {state}: {error}", file=sys.stderr)
-
-
 def write_home(directory, models):
     def pi(data):
         provider = data.get("providers", {}).get("tinfoil")
@@ -296,7 +267,10 @@ def write_home(directory, models):
     if goose_path.exists():
         update_json(goose_path, goose)
     write_codex(directory / ".codex/tinfoil.config.toml", models)
-    write_favorites(directory / OPENCODE_STATE, models)
+    if (directory / OPENCODE_STATE).is_dir():
+        # OpenCode hides a favorite it does not serve; one the user removes stays removed.
+        update_json(directory / OPENCODE_STATE / "model.json", lambda data: data.setdefault(
+            "favorite", [{"providerID": "tinfoil", "modelID": m["id"]} for m in models]))
 
 
 def refresh(directory, payload, root=Path("/")):
