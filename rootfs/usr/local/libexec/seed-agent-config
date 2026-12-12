@@ -28,6 +28,8 @@ OUTPUT_TOKENS = 65536
 # The Codex profile uses the Responses API, which not every model serves.
 RESPONSES_ENDPOINT = "/v1/responses"
 REQUEST_TIMEOUT = 60
+# OpenCode keeps its favorites here and lists them above every provider.
+OPENCODE_STATE = ".local/state/opencode"
 
 # Exact bytes written by seed-agent-config in sandbox v0.1.17 (3f04860).
 # Only remove untouched generated defaults; edited files belong to the user.
@@ -131,6 +133,8 @@ def seed(directory, templates=TEMPLATES):
     )
     add_provider(directory / ".pi/agent/models.json", templates / "pi.json")
     update_json(directory / ".config/opencode/tui.json", lambda data: data.setdefault("theme", "system"))
+    # The model refresh may only write where a directory already exists.
+    (directory / OPENCODE_STATE).mkdir(parents=True, exist_ok=True)
     if os.environ.get("NO_MONITOR") != "1":
         # Virtual .perimeter hosts have no direct-network fallback. The SSH tunnel
         # authenticates the sandbox; the Perimeter holds the key and attests the MCP server.
@@ -263,6 +267,10 @@ def write_home(directory, models):
     if goose_path.exists():
         update_json(goose_path, goose)
     write_codex(directory / ".codex/tinfoil.config.toml", models)
+    if (directory / OPENCODE_STATE).is_dir():
+        # OpenCode hides a favorite it does not serve; one the user removes stays removed.
+        update_json(directory / OPENCODE_STATE / "model.json", lambda data: data.setdefault(
+            "favorite", [{"providerID": "tinfoil", "modelID": m["id"]} for m in models]))
 
 
 def refresh(directory, payload, root=Path("/")):

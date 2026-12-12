@@ -116,9 +116,19 @@ class AgentConfigTest(unittest.TestCase):
         droid = json.loads((self.home / ".factory/settings.json").read_text())
         self.assertEqual([m["model"] for m in droid["customModels"]], ids)
 
+        favorites = self.home / ".local/state/opencode/model.json"
+        self.assertEqual(json.loads(favorites.read_text())["favorite"], [{"providerID": "tinfoil", "modelID": i} for i in ids])
+
         files = {p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
         SEED["refresh"](self.home, payload, root)
         self.assertEqual(files, {p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()})
+
+        # The user's favorites stay as they are once OpenCode has written any.
+        other = {"providerID": "anthropic", "modelID": "claude"}
+        favorites.write_text(json.dumps({"favorite": [other]}))
+        payload["data"].append({"id": "new", "type": "chat", "tool_calling": True, "context_window": 131072, "intelligence": {"on": 1}})
+        SEED["refresh"](self.home, payload, root)
+        self.assertEqual(json.loads(favorites.read_text())["favorite"], [other])
 
     def test_no_monitor_does_not_install_perimeter_mcp(self):
         self.seed("1")

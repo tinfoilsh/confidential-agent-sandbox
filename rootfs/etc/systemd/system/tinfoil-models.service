@@ -17,3 +17,4 @@ ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/etc/opencode /etc/crush /etc/qwen-code /usr/local/share/tinfoil
 ReadWritePaths=-/home/sandbox/.pi/agent -/home/sandbox/.factory -/home/sandbox/.config/goose/custom_providers -/home/sandbox/.codex
+ReadWritePaths=-/home/sandbox/.local/state/opencode
