@@ -70,8 +70,11 @@ variables local to that launch.
 
 OpenCode, Crush and Qwen load provider declarations from
 `/etc/opencode/opencode.json`, `/etc/crush/crush.json`, and
-`/etc/qwen-code/system-defaults.json`. None sets a default model or restricts
-the provider list. Qwen user/project `modelProviders` replaces the system
+`/etc/qwen-code/system-defaults.json`. None restricts the provider list.
+OpenCode's file names the smartest Tinfoil model as its default, and the hourly
+model refresh adds each Tinfoil model to OpenCode's favorites once, so its
+model picker lists them above every other provider. A favorite the user removes
+stays removed. Qwen user/project `modelProviders` replaces the system
 list; users with their own list can copy the Tinfoil entry into it. OpenCode's
 system provider entry is managed configuration; users can hide it with
 `disabled_providers`, while changing its endpoint/token requires editing the

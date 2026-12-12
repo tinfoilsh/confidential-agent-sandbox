@@ -28,6 +28,8 @@ OUTPUT_TOKENS = 65536
 # The Codex profile uses the Responses API, which not every model serves.
 RESPONSES_ENDPOINT = "/v1/responses"
 REQUEST_TIMEOUT = 60
+# OpenCode keeps its favorites here and lists them above every provider.
+OPENCODE_STATE = ".local/state/opencode"
 
 # Exact bytes written by seed-agent-config in sandbox v0.1.17 (3f04860).
 # Only remove untouched generated defaults; edited files belong to the user.
@@ -131,6 +133,8 @@ def seed(directory, templates=TEMPLATES):
     )
     add_provider(directory / ".pi/agent/models.json", templates / "pi.json")
     update_json(directory / ".config/opencode/tui.json", lambda data: data.setdefault("theme", "system"))
+    # The model refresh may only write where a directory already exists.
+    (directory / OPENCODE_STATE).mkdir(parents=True, exist_ok=True)
     if os.environ.get("NO_MONITOR") != "1":
         # Virtual .perimeter hosts have no direct-network fallback. The SSH tunnel
         # authenticates the sandbox; the Perimeter holds the key and attests the MCP server.
@@ -235,6 +239,35 @@ def write_codex(path, models):
         write_settings(path, updated)
 
 
+def write_favorites(state, models):
+    """Put each Tinfoil model in OpenCode's favorites once; one the user removes stays removed."""
+    if not state.is_dir():
+        return
+    ids = [m["id"] for m in models]
+    offered_path = state / "tinfoil-favorites.json"
+    try:
+        offered = set(json.loads(offered_path.read_text()))
+    except (OSError, ValueError, TypeError):
+        offered = set()
+
+    def update(data):
+        kept = [f for f in data.get("favorite", [])
+                if f.get("providerID") != "tinfoil" or f.get("modelID") in ids]
+        marked = {f.get("modelID") for f in kept if f.get("providerID") == "tinfoil"}
+        new = [{"providerID": "tinfoil", "modelID": i} for i in ids if i not in offered and i not in marked]
+        if new or kept != data.get("favorite", []):
+            for key, empty in (("recent", []), ("variant", {}), ("speed", {})):
+                data.setdefault(key, empty)
+            data["favorite"] = new + kept
+
+    try:
+        update_json(state / "model.json", update)
+        if offered != set(ids):
+            write_settings(offered_path, json.dumps(ids) + "\n")
+    except OSError as error:
+        print(f"seed-agent-config: preserving {state}: {error}", file=sys.stderr)
+
+
 def write_home(directory, models):
     def pi(data):
         provider = data.get("providers", {}).get("tinfoil")
@@ -263,6 +296,7 @@ def write_home(directory, models):
     if goose_path.exists():
         update_json(goose_path, goose)
     write_codex(directory / ".codex/tinfoil.config.toml", models)
+    write_favorites(directory / OPENCODE_STATE, models)
 
 
 def refresh(directory, payload, root=Path("/")):
