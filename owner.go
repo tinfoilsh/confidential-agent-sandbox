@@ -156,7 +156,7 @@ func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHel
 // isAdmin reports whether the owner signed grant for key and this instance, which a locked bunker can check.
 func (s *ownerServer) isAdmin(key ssh.PublicKey, grant []byte) bool {
 	message := adminGrant + s.instance + "\x00" + authorizedKey(key)
-	return s.key.Verify([]byte(message), &ssh.Signature{Format: s.key.Type(), Blob: grant}) == nil
+	return verifies(s.key, []byte(message), grant)
 }
 
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
