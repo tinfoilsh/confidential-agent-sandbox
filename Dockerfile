@@ -4,7 +4,8 @@
 # The base is digest-pinned for attestation.
 #
 # cvm_admin supplies the privileges for the inner daemon, not a host socket.
-ARG BASE_IMAGE=docker.io/library/ubuntu:24.04@sha256:224a1869083a311ef3f13648a154ba79832fbef6364d31493642ca03082da254
+# Ubuntu 26.04's OpenSSH prefers the post-quantum mlkem768x25519-sha256 key exchange.
+ARG BASE_IMAGE=docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 FROM golang:1.26-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS build
 COPY go.mod go.sum *.go /src/
@@ -33,7 +34,8 @@ ARG DOCKER_SHA256=d6204aea92238e2453d5445c885b9d2e5eb8f82915568ec50edf9dbe12a3ac
 ARG BUILDX_VERSION=0.37.1
 ARG BUILDX_SHA256=9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b
 
-RUN yes | DEBIAN_FRONTEND=noninteractive unminimize \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends unminimize \
+    && yes | DEBIAN_FRONTEND=noninteractive unminimize \
     && rm -f /etc/dpkg/dpkg.cfg.d/docker-apt-speedup \
     && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates p11-kit \

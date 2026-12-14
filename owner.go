@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -156,7 +157,7 @@ func (s *ownerServer) serveAdmin(ctx context.Context, c *Channel, hello ownerHel
 // isAdmin reports whether the owner signed grant for key and this instance, which a locked bunker can check.
 func (s *ownerServer) isAdmin(key ssh.PublicKey, grant []byte) bool {
 	message := adminGrant + s.instance + "\x00" + authorizedKey(key)
-	return s.key.Verify([]byte(message), &ssh.Signature{Format: s.key.Type(), Blob: grant}) == nil
+	return verifies(s.key, []byte(message), grant)
 }
 
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
@@ -209,7 +210,7 @@ func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 	return nil
 }
 
-// parseOwnerKey reads the measured owner key: one SSH public key in canonical
+// parseOwnerKey reads the measured owner key: one SSH public key in
 // authorized_keys form, or the "ed25519:" spelling older launches measure.
 func parseOwnerKey(value string) (ssh.PublicKey, error) {
 	if encoded, legacy := strings.CutPrefix(value, "ed25519:"); legacy {
@@ -219,9 +220,9 @@ func parseOwnerKey(value string) (ssh.PublicKey, error) {
 		}
 		return ssh.NewPublicKey(ed25519.PublicKey(key))
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
-	if err != nil || authorizedKey(key) != value {
-		return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be one SSH public key without options or a comment")
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be one SSH public key without options")
 	}
 	return key, nil
 }

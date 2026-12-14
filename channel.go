@@ -111,7 +111,7 @@ func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue st
 	if err != nil || json.Unmarshal(message, &signed) != nil || json.Unmarshal(message, hello) != nil {
 		err = errMalformed
 	} else if signer, _, _, _, err = ssh.ParseAuthorizedKey([]byte(signed.Key)); err != nil ||
-		signer.Verify(append([]byte(sessionContext), hs.ChannelBinding()...), &ssh.Signature{Format: signer.Type(), Blob: signed.Signature}) != nil {
+		!verifies(signer, append([]byte(sessionContext), hs.ChannelBinding()...), signed.Signature) {
 		err = errSignature
 	}
 	if err != nil {
@@ -119,6 +119,12 @@ func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue st
 		return nil, nil, err
 	}
 	return c, signer, nil
+}
+
+// verifies reports whether signature, in SSH's wire form, is key's over data.
+func verifies(key ssh.PublicKey, data, signature []byte) bool {
+	var parsed ssh.Signature
+	return ssh.Unmarshal(signature, &parsed) == nil && key.Verify(data, &parsed) == nil
 }
 
 // Read returns the next whole message, refusing one longer than limit.
