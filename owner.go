@@ -75,7 +75,7 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case bytes.Equal(signer.Marshal(), s.key.Marshal()):
+	case authorizedKey(signer) == authorizedKey(s.key):
 		s.serveOwner(r.Context(), c, hello)
 	case s.isAdmin(signer, hello.Grant):
 		s.serveAdmin(r.Context(), c, hello, signer)
@@ -163,7 +163,7 @@ func (s *ownerServer) isAdmin(key ssh.PublicKey, grant []byte) bool {
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
 func (s *ownerServer) isMember(key ssh.PublicKey) bool {
 	members, err := s.workspace.members("", "", "")
-	return err == nil && slices.ContainsFunc(members, func(line string) bool { return sameKey(line, key) })
+	return err == nil && slices.Contains(members, authorizedKey(key))
 }
 
 // serveLocal answers root's calls on the owner socket with the owner's routes.
