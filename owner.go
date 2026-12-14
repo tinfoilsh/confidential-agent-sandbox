@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -74,7 +75,7 @@ func (s *ownerServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case authorizedKey(signer) == authorizedKey(s.key):
+	case bytes.Equal(signer.Marshal(), s.key.Marshal()):
 		s.serveOwner(r.Context(), c, hello)
 	case s.isAdmin(signer, hello.Grant):
 		s.serveAdmin(r.Context(), c, hello, signer)
@@ -162,7 +163,7 @@ func (s *ownerServer) isAdmin(key ssh.PublicKey, grant []byte) bool {
 // isMember reports whether key is listed on the volume, as sshd reads it; a locked bunker has no members.
 func (s *ownerServer) isMember(key ssh.PublicKey) bool {
 	members, err := s.workspace.members("", "", "")
-	return err == nil && slices.Contains(members, authorizedKey(key))
+	return err == nil && slices.ContainsFunc(members, func(line string) bool { return sameKey(line, key) })
 }
 
 // serveLocal answers root's calls on the owner socket with the owner's routes.
@@ -209,7 +210,7 @@ func (s *ownerServer) ownerRoute(call Call) func(context.Context) (any, error) {
 	return nil
 }
 
-// parseOwnerKey reads the measured owner key: one SSH public key in canonical
+// parseOwnerKey reads the measured owner key: one SSH public key in
 // authorized_keys form, or the "ed25519:" spelling older launches measure.
 func parseOwnerKey(value string) (ssh.PublicKey, error) {
 	if encoded, legacy := strings.CutPrefix(value, "ed25519:"); legacy {
@@ -219,9 +220,9 @@ func parseOwnerKey(value string) (ssh.PublicKey, error) {
 		}
 		return ssh.NewPublicKey(ed25519.PublicKey(key))
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(value))
-	if err != nil || authorizedKey(key) != value {
-		return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be one SSH public key without options or a comment")
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("SANDBOX_OWNER_PUBLIC_KEY must be one SSH public key without options")
 	}
 	return key, nil
 }

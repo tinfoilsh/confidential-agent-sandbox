@@ -178,13 +178,13 @@ func (w *workspace) open(ctx context.Context, in unlockInput) (status, error) {
 // members adds or removes one key, unless change is empty, and lists the keys. sshd reads them from the volume, so a locked bunker admits no members.
 // An endorsement given with the change replaces the stored one.
 func (w *workspace) members(change, value, endorsement string) ([]string, error) {
-	var key string
+	var key ssh.PublicKey
 	if change != "" {
 		parsed, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(value))
 		if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
 			return nil, errors.New("a member must be one SSH public key without options")
 		}
-		key = authorizedKey(parsed)
+		key = parsed
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -195,9 +195,9 @@ func (w *workspace) members(change, value, endorsement string) ([]string, error)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	keys := slices.DeleteFunc(strings.Split(string(data), "\n"), func(k string) bool { return k == "" || k == key })
+	keys := slices.DeleteFunc(strings.Split(string(data), "\n"), func(k string) bool { return k == "" || key != nil && sameKey(k, key) })
 	if change == "add" {
-		keys = append(keys, key)
+		keys = append(keys, authorizedKey(key))
 	}
 	if change == "" {
 		return keys, nil
@@ -349,6 +349,12 @@ func perimeterPin(key string) ([]byte, error) {
 		return nil, errors.New("monitor_host_key must be one ssh-ed25519 public key without a comment")
 	}
 	return []byte(perimeterPinHost + key + "\n"), nil
+}
+
+// sameKey reports whether an authorized_keys line holds key, whatever its comment.
+func sameKey(line string, key ssh.PublicKey) bool {
+	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	return err == nil && bytes.Equal(parsed.Marshal(), key.Marshal())
 }
 
 func authorizedKey(key ssh.PublicKey) string {
