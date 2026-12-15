@@ -102,7 +102,7 @@ func Accept(w http.ResponseWriter, r *http.Request, key noise.DHKey, prologue st
 	}
 	var signed struct {
 		Key       string `json:"key"`
-		Signature []byte `json:"signature"`
+		Signature []byte `json:"ssh_signature"`
 	}
 	var signer ssh.PublicKey
 	if err == nil {
