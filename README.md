@@ -11,6 +11,10 @@ ssh work
 
 Rerun `attest-ssh` after either VM reboots. Back up the CLI's encryption credentials.
 
+The sandbox shuts down after two minutes with no login, process left running,
+lingering user, Docker container, `systemd-run` job, or timer or crontab of your
+own. `sudo systemctl disable --now idle-poweroff` keeps it on.
+
 For direct networking, create the sandbox without a Perimeter, with
 `tinfoil bunker create NAME --no-perimeter --tag VERSION` or from the
 dashboard. The CLI and the terminal verify its attestation, and it opens in

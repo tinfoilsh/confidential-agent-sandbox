@@ -1,0 +1,24 @@
+#!/bin/bash
+# Power off once nothing of the user's has run for two minutes.
+set -u
+
+idle_limit=120
+poll_interval=10
+
+busy() {
+    compgen -G '/var/spool/cron/crontabs/*' >/dev/null && return
+    # Logins, what they leave running, containers and systemd-run jobs are transient units; user@ holds lingering users.
+    systemctl show --property=FragmentPath --value \
+        $(systemctl list-units --state=active --plain --no-legend --type=service,scope,timer | cut -d' ' -f1) |
+        grep -vx /etc/systemd/system/tinfoil-models.timer |
+        grep -qE '^/run/systemd/transient/|/user@\.service$|^/etc/systemd/system/.+\.timer$'
+}
+
+idle=0
+while sleep "$poll_interval"; do
+    if busy; then idle=0; else idle=$((idle + poll_interval)); fi
+    if ((idle >= idle_limit)); then
+        echo "nothing of the user's has run for ${idle_limit}s; powering off"
+        exec systemctl poweroff
+    fi
+done
