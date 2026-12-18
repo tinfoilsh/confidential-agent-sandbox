@@ -8,8 +8,7 @@ poll_interval=10
 busy() {
     compgen -G '/var/spool/cron/crontabs/*' >/dev/null && return
     # Logins, what they leave running, containers and systemd-run jobs are transient units; user@ holds lingering users.
-    systemctl show --property=FragmentPath --value \
-        $(systemctl list-units --state=active --plain --no-legend --type=service,scope,timer | cut -d' ' -f1) |
+    systemctl show --state=active --type=service,scope,timer --property=FragmentPath --value '*' |
         grep -vx /etc/systemd/system/tinfoil-models.timer |
         grep -qE '^/run/systemd/transient/|/user@\.service$|^/etc/systemd/system/.+\.timer$'
 }
