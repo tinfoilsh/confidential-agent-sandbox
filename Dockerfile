@@ -116,7 +116,7 @@ RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     && /usr/local/bin/perimeter policy propose --help > /dev/null
 
 RUN systemctl disable ssh.socket \
-    && systemctl enable ssh.service docker.service cron.service earlyoom.service tinfoil-models.timer \
+    && systemctl enable ssh.service docker.service cron.service earlyoom.service idle-poweroff.timer tinfoil-models.timer \
     # The units resolve once the entrypoint links the pack's profile, so systemctl cannot enable them here.
     && ln -s /nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.service \
          /nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket /etc/systemd/system/ \
