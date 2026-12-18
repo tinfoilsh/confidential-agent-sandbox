@@ -107,7 +107,7 @@ RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     # tinfoil-models.service fills these as sandbox, without sudo.
     && chown -R sandbox:sandbox /etc/opencode /etc/crush /etc/qwen-code /usr/local/share/tinfoil \
     && chmod 0755 /usr/local/bin/perimeter /usr/local/libexec/seed-agent-skills /usr/local/libexec/seed-agent-config \
-    && for script in /entrypoint /usr/local/libexec/workspace-prepare /usr/local/libexec/idle-poweroff /healthcheck.sh /usr/local/libexec/seed-agent-skills /etc/profile.d/zz-perimeter.sh /etc/profile.d/zz-nix-profile.sh; do \
+    && for script in /entrypoint /usr/local/libexec/workspace-prepare /healthcheck.sh /usr/local/libexec/seed-agent-skills /etc/profile.d/zz-perimeter.sh /etc/profile.d/zz-nix-profile.sh; do \
          bash -n "$script" || exit 1; \
        done \
     && /usr/local/bin/perimeter run --help > /dev/null \
@@ -116,7 +116,7 @@ RUN sed -i "s/<VERSION>/${SANDBOX_VERSION}/" /etc/motd /etc/motd.perimeterless \
     && /usr/local/bin/perimeter policy propose --help > /dev/null
 
 RUN systemctl disable ssh.socket \
-    && systemctl enable ssh.service docker.service cron.service earlyoom.service idle-poweroff.service tinfoil-models.timer \
+    && systemctl enable ssh.service docker.service cron.service earlyoom.service idle-poweroff.timer tinfoil-models.timer \
     # The units resolve once the entrypoint links the pack's profile, so systemctl cannot enable them here.
     && ln -s /nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.service \
          /nix/var/nix/profiles/default/lib/systemd/system/nix-daemon.socket /etc/systemd/system/ \

@@ -1,0 +1,13 @@
+[Unit]
+Description=Power off when the user has left nothing running
+# Logins, what they leave running and lingering users hold a user slice, kept 2 minutes after logout.
+ConditionPathExistsGlob=!/sys/fs/cgroup/user.slice/user-*.slice
+ConditionPathExistsGlob=!/sys/fs/cgroup/system.slice/docker-*.scope
+ConditionPathExistsGlob=!/sys/fs/cgroup/system.slice/run-*
+ConditionPathExistsGlob=!/run/systemd/transient/*.timer
+ConditionPathExistsGlob=!/etc/systemd/system/*.timer
+ConditionDirectoryNotEmpty=!/var/spool/cron/crontabs
+
+[Service]
+Type=oneshot
+ExecStart=systemctl poweroff

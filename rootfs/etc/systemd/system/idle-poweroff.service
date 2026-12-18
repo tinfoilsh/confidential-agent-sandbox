@@ -1,8 +1,0 @@
-[Unit]
-Description=Power off when the user has left nothing running
-
-[Service]
-ExecStart=/usr/local/libexec/idle-poweroff
-
-[Install]
-WantedBy=multi-user.target
