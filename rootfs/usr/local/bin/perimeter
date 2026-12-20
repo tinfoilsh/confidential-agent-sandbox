@@ -35,6 +35,7 @@ AGENT_HOST = "agent.perimeter"
 PERIMETER_NETWORK = Path("/usr/local/libexec/perimeter-network")
 # Written by ./install.sh --daemon for the local Perimeter.
 DAEMON_SSH_CONFIG = Path.home() / ".local/share/perimeter/server/ssh_config"
+TELEPORT_CONFIG = Path("/etc/teleport.yaml")
 
 
 class MonitorError(Exception):
@@ -846,6 +847,42 @@ def policy_command(client, args):
         return 0
 
 
+def teleport_config(connection, nodename):
+    hosts, placeholder = connection["hosts"], (connection["placeholders"] or {}).get("token")
+    if (not isinstance(hosts, list) or len(hosts) != 1 or not isinstance(hosts[0], str)
+            or not re.fullmatch(r"[a-z0-9.-]+:[0-9]+", hosts[0])
+            or not isinstance(placeholder, str) or not re.fullmatch(r"tfm_[A-Za-z0-9_-]+", placeholder)):
+        raise MonitorError(f"invalid teleport connection {connection['name']!r} in the connection list")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", nodename):
+        raise MonitorError(f"hostname {nodename!r} cannot name a Teleport node")
+    # JSON strings are YAML strings.
+    return (f"version: v3\nteleport:\n  nodename: {json.dumps(nodename)}\n  data_dir: /var/lib/teleport\n"
+            f"  proxy_server: {json.dumps(hosts[0])}\n  join_params:\n    method: token\n    token_name: {json.dumps(placeholder)}\n"
+            "auth_service:\n  enabled: false\nproxy_service:\n  enabled: false\nssh_service:\n  enabled: true\n")
+
+
+def teleport_node_command(client, args):
+    if os.geteuid() != 0:
+        raise MonitorError("teleport-node requires root; use sudo perimeter teleport-node")
+    connections = [c for c in client.connections()["connections"] if c["kind"] == "teleport"]
+    if args.connection:
+        connections = [c for c in connections if c["name"] == args.connection]
+        if not connections:
+            raise MonitorError(f"no teleport connection named {args.connection!r} is available")
+    elif len(connections) != 1:
+        raise MonitorError("name the teleport connection to use" if connections else "no teleport connection is available")
+    config = teleport_config(connections[0], socket.gethostname())
+    if TELEPORT_CONFIG.exists() and TELEPORT_CONFIG.read_text() != config and not args.force:
+        raise MonitorError(f"{TELEPORT_CONFIG} differs; pass --force to replace it")
+    temporary = TELEPORT_CONFIG.with_suffix(".tmp")
+    temporary.write_text(config)
+    temporary.chmod(0o600)
+    temporary.replace(TELEPORT_CONFIG)
+    subprocess.run(["systemctl", "enable", "--now", "teleport-node.service"], check=True)
+    print(f"Teleport node joining through {connections[0]['name']}.")
+    return 0
+
+
 def parser():
     p = argparse.ArgumentParser(
         prog="perimeter",
@@ -886,6 +923,9 @@ def parser():
     catalog.add_argument("--json", action="store_true", help="show complete safe catalog metadata as JSON")
     if PERIMETER_NETWORK.exists():
         commands.add_parser("env", help="print exports of credential placeholders and Git setup for this shell")
+        teleport = commands.add_parser("teleport-node", help="configure and start a Teleport SSH node through a teleport connection (root only)")
+        teleport.add_argument("connection", nargs="?", help="teleport connection name; the only one when omitted")
+        teleport.add_argument("--force", action="store_true", help=f"replace a different {TELEPORT_CONFIG}")
     vm = vm_module()
     if vm:
         vm.add_commands(commands, policy_commands)
@@ -912,6 +952,8 @@ def main(argv=None):
             return policy_command(client, args)
         if args.command == "env":
             return env_command(client)
+        if args.command == "teleport-node":
+            return teleport_node_command(client, args)
         if args.command in ("run", "shell", "mcp"):
             if sys.version_info < (3, 11):
                 raise MonitorError("run, shell and mcp serve require Python 3.11 or newer")
