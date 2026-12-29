@@ -37,8 +37,8 @@ models:
   - name: nix
     # The pack holds programs, not weights.
     exec: true
-    repo: "nix/sandbox-toolchain@vc0bn5x39xjalz9q0dyrk1s8w1wzqvgv"
-    mwp: "ddedddc1aaab545b04586ba48108e6d262e22d6d2006c931a87e9769ca539a7b_96441036800_2ad78ae0-6a47-52ba-a657-4bad159b1ff2"
+    repo: "nix/sandbox-toolchain@7d6vs5xgz88k7mvfpsr8hl9rf96c7hqd"
+    mwp: "255ae593e2d8b94d1ceeff0300f15b007844146ff67137672f56ea2f45529ca0_237650853888_4ddb7941-e93c-55ae-a3a2-93cbc09e2c79"
 
 containers:
   - name: "workspace"
